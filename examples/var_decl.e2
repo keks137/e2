@@ -1,0 +1,2 @@
+var mem: int[51];
+var mema: real[34+35][2];
