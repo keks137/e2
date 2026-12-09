@@ -17,12 +17,21 @@ TokenKind :: enum {
 	Add,
 	Sub,
 	Slash,
+	Equals,
+	NEquals,
+	Less,
+	LessEq,
+	More,
+	MoreEq,
+	Assign,
 	// Keyword
 	And,
 	As,
+	Else,
 	End,
 	Func,
 	If,
+	Or,
 	Return,
 	Then,
 	Var,
@@ -140,7 +149,40 @@ get_token :: proc(t: ^Tokenizer) -> (tok: Token) {
 	case '-':
 		tok.kind = .Sub
 	case ':':
-		tok.kind = .Colon
+		if t.ch == '=' {
+			next_rune(t)
+			tok.kind = .Assign
+		} else {
+			tok.kind = .Colon
+		}
+	case '=':
+		if t.ch == '=' {
+			next_rune(t)
+			tok.kind = .Equals
+		} else {
+			syntax_error(t, tok.pos, "expected `==` or `:=`, lone = is not a token")
+		}
+	case '!':
+		if t.ch == '=' {
+			next_rune(t)
+			tok.kind = .NEquals
+		} else {
+			syntax_error(t, tok.pos, "expected `!=`, lone ! is not a token")
+		}
+	case '<':
+		if t.ch == '=' {
+			next_rune(t)
+			tok.kind = .LessEq
+		} else {
+			tok.kind = .Less
+		}
+	case '>':
+		if t.ch == '=' {
+			next_rune(t)
+			tok.kind = .MoreEq
+		} else {
+			tok.kind = .More
+		}
 	case '0' ..= '9':
 		tok.kind = .Number
 		num_loop: for t.offset < len(t.data) {
@@ -207,14 +249,23 @@ token_kind_string := [TokenKind]string {
 	.Add      = "+",
 	.Sub      = "-",
 	.Slash    = "/",
+	.Equals   = "==",
+	.NEquals  = "!=",
+	.Less     = "<",
+	.LessEq   = "<=",
+	.More     = ">",
+	.MoreEq   = ">=",
+	.Assign   = ":=",
 	// Keywords
 	.And      = "and",
 	.As       = "as",
+	.Else     = "else",
 	.End      = "end",
 	.Func     = "func",
 	.Then     = "then",
 	.Var      = "var",
 	.If       = "if",
+	.Or       = "or",
 	.Return   = "return",
 	.While    = "while",
 }
@@ -249,7 +300,7 @@ expect_token :: proc(p: ^Parser, kind: TokenKind) -> (Token, bool) {
 	return prev, false
 }
 // more generic error than expect_token, but error printing built-in
-expect_lazy :: proc(p: ^Parser, kind: TokenKind) -> (Token, bool) #optional_ok {
+expect_print :: proc(p: ^Parser, kind: TokenKind) -> (Token, bool) #optional_ok {
 	prev := p.curr
 	advance_token(p)
 	if prev.kind == kind {
@@ -276,6 +327,7 @@ AstFuncDecl :: struct {
 		ident: ^AstIdent,
 		type:  AstType,
 	},
+	body:       AstBody,
 }
 AstVarDecl :: struct {
 	using base: AstDecl,
@@ -299,12 +351,23 @@ AstBinaryExpr :: struct {
 }
 AstExpr :: struct {
 	pos:     Pos,
-	type:    ^Type,
 	variant: union #shared_nil {
 		^AstIdent,
 		^AstBinaryExpr,
 		^AstLiteral,
+		^AstCallExpr,
+		^AstArrayAccess,
 	},
+}
+AstCallExpr :: struct {
+	using base: AstExpr,
+	name:       ^AstIdent,
+	args:       [dynamic]^AstExpr,
+}
+AstArrayAccess :: struct {
+	using base: AstExpr,
+	name:       ^AstIdent,
+	args:       [dynamic]^AstExpr,
 }
 AstLiteral :: struct {
 	using base: AstExpr,
@@ -321,27 +384,52 @@ AstDecl :: struct {
 		^AstFuncDecl,
 	},
 }
+parse_array_access :: proc(p: ^Parser, ident: ^AstIdent) -> (expr: ^AstExpr) {
+	access := ast_new(p.m, ident.pos, AstArrayAccess)
+	access.name = ident
+	for p.curr.kind == .LBracket {
+		expect_print(p, .LBracket)
+		append(&access.args, parse_arith_expr(p))
+		expect_print(p, .RBracket)
+	}
+	expr = access
+	return
+}
+parse_call :: proc(p: ^Parser, ident: ^AstIdent) -> (expr: ^AstExpr) {
+	expect_print(p, .LParen)
+	call := ast_new(p.m, ident.pos, AstCallExpr)
+	call.name = ident
+	if could_be_expr(p) {
+		append(&call.args, parse_arith_expr(p))
+	}
+	for p.curr.kind == .Comma {
+		expect_print(p, .Comma)
+		append(&call.args, parse_arith_expr(p))
+	}
+	expect_print(p, .RParen)
+	expr = call
+	return
+}
 parse_factor :: proc(p: ^Parser) -> (expr: ^AstExpr) {
 	t := advance_token(p)
 	#partial switch t.kind {
 	case .Ident:
+		ident := ast_new(p.m, t.pos, AstIdent)
+		ident.tok = t
+		expr = ident
 		#partial switch p.curr.kind {
 		case .LBracket:
-			panic("todo")
+			expr = parse_array_access(p, ident)
 		case .LParen:
-			panic("todo")
-		case:
-			lit := ast_new(p.m, t.pos, AstIdent)
-			lit.tok = t
-			expr = lit
+			expr = parse_call(p, ident)
 		}
 	case .Number:
-		lit := ast_new(p.m, t.pos, AstLiteral)
-		lit.tok = t
-		expr = lit
+		ident := ast_new(p.m, t.pos, AstLiteral)
+		ident.tok = t
+		expr = ident
 	case .LParen:
 		expr = parse_arith_expr(p)
-		expect_lazy(p, .RParen)
+		expect_print(p, .RParen)
 	}
 	return
 }
@@ -350,14 +438,14 @@ parse_mul_expr :: proc(p: ^Parser) -> (expr: ^AstExpr) {
 	expr = lhs
 	#partial switch p.curr.kind {
 	case .Star:
-		op := expect_lazy(p, .Star)
+		op := expect_print(p, .Star)
 		bin_expr := ast_new(p.m, op.pos, AstBinaryExpr)
 		bin_expr.op = op
 		bin_expr.lhs = lhs
 		bin_expr.rhs = parse_mul_expr(p)
 		expr = bin_expr
 	case .Slash:
-		op := expect_lazy(p, .Slash)
+		op := expect_print(p, .Slash)
 		bin_expr := ast_new(p.m, op.pos, AstBinaryExpr)
 		bin_expr.op = op
 		bin_expr.lhs = lhs
@@ -372,14 +460,14 @@ parse_add_expr :: proc(p: ^Parser) -> (expr: ^AstExpr) {
 	expr = lhs
 	#partial switch p.curr.kind {
 	case .Add:
-		op := expect_lazy(p, .Add)
+		op := expect_print(p, .Add)
 		bin_expr := ast_new(p.m, op.pos, AstBinaryExpr)
 		bin_expr.op = op
 		bin_expr.lhs = lhs
 		bin_expr.rhs = parse_add_expr(p)
 		expr = bin_expr
 	case .Sub:
-		op := expect_lazy(p, .Sub)
+		op := expect_print(p, .Sub)
 		bin_expr := ast_new(p.m, op.pos, AstBinaryExpr)
 		bin_expr.op = op
 		bin_expr.lhs = lhs
@@ -396,7 +484,7 @@ primitive_string_name := [Primitive]string {
 	.Real = "real",
 }
 parse_type :: proc(p: ^Parser) -> (type: AstType) {
-	primitive_name := expect_lazy(p, .Ident)
+	primitive_name := expect_print(p, .Ident)
 	switch primitive_name.text {
 	case primitive_string_name[.Int]:
 		type.primitive = .Int
@@ -406,10 +494,10 @@ parse_type :: proc(p: ^Parser) -> (type: AstType) {
 		syntax_error(&p.tok, primitive_name.pos, "Expected primitive, got %v", primitive_name.text)
 	}
 	for p.curr.kind == .LBracket {
-		expect_lazy(p, .LBracket)
+		expect_print(p, .LBracket)
 		array_len := parse_arith_expr(p)
 		append(&type.array_len, array_len)
-		expect_lazy(p, .RBracket)
+		expect_print(p, .RBracket)
 	}
 	return
 }
@@ -417,29 +505,131 @@ AstStmt :: struct {
 	pos:     Pos,
 	variant: union #shared_nil {
 		^AstIfStmt,
+		^AstReturnStmt,
+		^AstCallStmt,
+		^AstAssignStmt,
 	},
+}
+AstReturnStmt :: struct {
+	using base: AstStmt,
+	expr:       Maybe(^AstExpr),
+}
+AstAssignStmt :: struct {
+	using base: AstStmt,
+	lval:       ^AstExpr,
+	rval:       ^AstExpr,
+}
+AstCallStmt :: struct {
+	using base: AstStmt,
+	expr:       ^AstExpr,
 }
 AstIfStmt :: struct {
 	using base: AstStmt,
 	cond:       ^AstExpr,
 	body:       AstBody,
-	else_body:  AstBody,
+	else_body:  Maybe(AstBody),
 }
 AstBody :: struct {
 	using pos: Pos,
 	decls:     [dynamic]^AstVarDecl,
 	stmts:     [dynamic]^AstStmt,
 }
+parse_compare :: proc(p: ^Parser) -> (expr: ^AstExpr) {
+	lhs := parse_arith_expr(p)
+	expr = lhs
+	#partial switch p.curr.kind {
+	case .Equals, .NEquals, .Less, .LessEq, .More, .MoreEq:
+		op := advance_token(p)
+		bin := ast_new(p.m, op.pos, AstBinaryExpr)
+		bin.lhs = lhs
+		bin.op = op
+		if p.curr.kind == .LParen {
+			expect_print(p, .LParen)
+			bin.rhs = parse_conditional(p)
+			expect_print(p, .RParen)
+		} else {
+			bin.rhs = parse_arith_expr(p)
+		}
+	}
+	return
+}
+parse_and :: proc(p: ^Parser) -> (expr: ^AstExpr) {
+	lhs := parse_compare(p)
+	expr = lhs
+	if p.curr.kind == .And {
+		op := expect_print(p, .And)
+		bin := ast_new(p.m, op.pos, AstBinaryExpr)
+		expr = bin
+		bin.lhs = lhs
+		bin.rhs = parse_and(p)
+	}
+	return
+}
+parse_or :: proc(p: ^Parser) -> (expr: ^AstExpr) {
+	lhs := parse_and(p)
+	expr = lhs
+	if p.curr.kind == .Or {
+		op := expect_print(p, .Or)
+		bin := ast_new(p.m, op.pos, AstBinaryExpr)
+		expr = bin
+		bin.lhs = lhs
+		bin.rhs = parse_or(p)
+	}
+	return
+}
+parse_conditional :: parse_or
+
+could_be_expr :: proc(p: ^Parser) -> (ret: bool) {
+	#partial switch p.curr.kind {
+	case .Number, .Ident:
+		ret = true
+	}
+	return
+}
+
 parse_stmt :: proc(p: ^Parser) -> (ret: ^AstStmt) {
 	#partial switch p.curr.kind {
 	case .Ident:
-		panic("todo")
+		ident_tok := expect_print(p, .Ident)
+		ident := ast_new(p.m, ident_tok.pos, AstIdent)
+		ident.tok = ident_tok
+		if p.curr.kind == .LParen {
+			call := ast_new(p.m, ident_tok.pos, AstCallStmt)
+			ret = call
+			call.expr = parse_call(p, ident)
+		} else {
+			assign := ast_new(p.m, ident_tok.pos, AstAssignStmt)
+			ret = assign
+			assign.lval = ident
+			if p.curr.kind == .LBracket {
+				assign.lval = parse_array_access(p, ident)
+			}
+			expect_print(p, .Assign)
+			assign.rval = parse_arith_expr(p)
+		}
+		expect_print(p, .Semi)
 	case .If:
-		panic("todo")
+		if_tok := expect_print(p, .If)
+		if_stmt := ast_new(p.m, if_tok.pos, AstIfStmt)
+		ret = if_stmt
+		if_stmt.cond = parse_conditional(p)
+		expect_print(p, .Then)
+		if_stmt.body = parse_body(p)
+		if p.curr.kind == .Else {
+			expect_print(p, .Else)
+			if_stmt.else_body = parse_body(p)
+		}
+		expect_print(p, .End)
 	case .While:
 		panic("todo")
 	case .Return:
-		panic("todo")
+		return_tok := expect_print(p, .Return)
+		ret_stmt := ast_new(p.m, return_tok.pos, AstReturnStmt)
+		ret = ret_stmt
+		if could_be_expr(p) {
+			ret_stmt.expr = parse_arith_expr(p)
+		}
+		expect_print(p, .Semi)
 	case:
 		syntax_error(&p.tok, p.curr.pos, "Expected statement, got: %v", p.curr.kind)
 	}
@@ -461,16 +651,16 @@ parse_body :: proc(p: ^Parser) -> (ret: AstBody) {
 	return
 }
 parse_var_declaration :: proc(p: ^Parser) -> (ret: ^AstVarDecl) {
-	var_tok := expect_lazy(p, .Var)
+	var_tok := expect_print(p, .Var)
 	decl := ast_new(p.m, var_tok.pos, AstVarDecl)
 	ret = decl
-	ident := expect_lazy(p, .Ident)
+	ident := expect_print(p, .Ident)
 	name := ast_new(p.m, ident.pos, AstIdent)
 	name.tok = ident
 	decl.name = name
-	expect_lazy(p, .Colon)
+	expect_print(p, .Colon)
 	decl.type = parse_type(p)
-	expect_lazy(p, .Semi)
+	expect_print(p, .Semi)
 	return
 }
 parse_declaration :: proc(p: ^Parser) -> (ret: ^AstDecl) {
@@ -478,19 +668,19 @@ parse_declaration :: proc(p: ^Parser) -> (ret: ^AstDecl) {
 	case .Var:
 		ret = parse_var_declaration(p)
 	case .Func:
-		func_tok := expect_lazy(p, .Func)
+		func_tok := expect_print(p, .Func)
 		decl := ast_new(p.m, func_tok.pos, AstFuncDecl)
 		ret = decl
-		ident := expect_lazy(p, .Ident)
+		ident := expect_print(p, .Ident)
 		name := ast_new(p.m, ident.pos, AstIdent)
 		name.tok = ident
 		decl.name = name
-		expect_lazy(p, .LParen)
+		expect_print(p, .LParen)
 		for p.curr.kind == .Ident {
-			p_ident := expect_lazy(p, .Ident)
+			p_ident := expect_print(p, .Ident)
 			p_name := ast_new(p.m, p_ident.pos, AstIdent)
 			p_name.tok = p_ident
-			expect_lazy(p, .Colon)
+			expect_print(p, .Colon)
 			p_type := parse_type(p)
 			append(&decl.params, {p_name, p_type})
 			if p.curr.kind != .Comma {
@@ -498,13 +688,13 @@ parse_declaration :: proc(p: ^Parser) -> (ret: ^AstDecl) {
 			}
 			advance_token(p)
 		}
-		expect_lazy(p, .RParen)
+		expect_print(p, .RParen)
 		if p.curr.kind == .Colon {
-			expect_lazy(p, .Colon)
+			expect_print(p, .Colon)
 			decl.ret_type = parse_type(p)
 		}
-		parse_body(p)
-		expect_lazy(p, .End)
+		decl.body = parse_body(p)
+		expect_print(p, .End)
 	case:
 		tok := advance_token(p)
 		syntax_error(&p.tok, tok.pos, "Unexpected token: %v", tok.kind)
@@ -516,47 +706,16 @@ parse :: proc(p: ^Parser, m: ^Module) {
 	for p.curr.kind != .EOF {
 		decl := parse_declaration(p)
 		if decl != nil {
-			append(&m.decls)
+			append(&m.decls, decl)
 		} else {
 			break
 		}
 		if p.tok.error_count > 0 {break}
 	}
-	expect_lazy(p, .EOF)
+	expect_print(p, .EOF)
 
 }
-print_expr :: proc(expr: ^AstExpr) {
-	switch e in expr.variant {
-	case ^AstIdent:
-		fmt.print(e.tok.text)
-	case ^AstBinaryExpr:
-		print_expr(e.lhs)
-		fmt.print(e.op.text)
-		print_expr(e.rhs)
-	case ^AstLiteral:
-		fmt.print(e.tok.text)
-	}
-}
-print_module :: proc(m: ^Module) {
-	for decl in m.decls {
-		switch d in decl.variant {
-		case ^AstVarDecl:
-			fmt.println("var: {")
-			fmt.println("name:", d.name.tok.text)
-			fmt.print("type:", d.type.primitive)
-			for a in d.type.array_len {
-				fmt.print("[")
-				print_expr(a)
-				fmt.print("]")
-			}
-			fmt.println()
-			fmt.println("}")
-		case ^AstFuncDecl:
-			fmt.println("func: {")
-			fmt.println("}")
-		}
-	}
-}
+
 main :: proc() {
 	filename := os.args[1]
 	file, err := os.read_entire_file(filename, context.allocator)
