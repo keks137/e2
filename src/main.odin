@@ -233,7 +233,7 @@ get_token :: proc(t: ^Tokenizer) -> (tok: Token) {
 
 token_kind_string := [TokenKind]string {
 	.Invalid  = "<invalid>",
-	.EOF      = "<EOF",
+	.EOF      = "<EOF>",
 	.Ident    = "<identifier>",
 	.Number   = "<number>",
 	.LBrace   = "{",
@@ -274,16 +274,20 @@ syntax_error :: proc(t: ^Tokenizer, pos: Pos, format: string, args: ..any) {
 	fmt.eprintf("%s:", t.filename)
 	fmt.eprintf("%d:%d Syntax Error: ", pos.line, pos.column)
 	fmt.eprintf(format, args = args)
-	source_line := t.data[pos.offset - pos.column:]
+	source_line := t.data[pos.offset - pos.column + 1:]
+	tab_bonus := 0
 	for r, i in source_line {
 		if r == '\n' {
 			source_line = source_line[:i]
 			break
 		}
+		if r == '\t' {
+			tab_bonus += 7 // because 8 wide
+		}
 	}
 	fmt.eprintln()
 	fmt.eprintln(source_line)
-	for _ in 0 ..< pos.column {
+	for _ in 1 ..< pos.column + tab_bonus {
 		fmt.eprint(" ")
 	}
 	fmt.eprint("^")
