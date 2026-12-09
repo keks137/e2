@@ -5,12 +5,20 @@ print_expr :: proc(expr: ^AstExpr) {
 		fmt.print(e.tok.text)
 	case ^AstBinaryExpr:
 		print_expr(e.lhs)
-		fmt.print("",e.op.text,"")
+		fmt.print("", e.op.text, "")
 		print_expr(e.rhs)
 	case ^AstLiteral:
 		fmt.print(e.tok.text)
 	case ^AstCallExpr:
-		panic("todo")
+		fmt.print(e.name.tok.text)
+		fmt.print("(")
+		for a, i in e.args {
+			print_expr(a)
+			if i != len(e.args) - 1 {
+				fmt.print(", ")
+			}
+		}
+		fmt.print(")")
 	case ^AstArrayAccess:
 		fmt.print(e.name.tok.text)
 		for a in e.args {
@@ -21,7 +29,7 @@ print_expr :: proc(expr: ^AstExpr) {
 	}
 }
 print_type :: proc(type: AstType) {
-	fmt.print(type.primitive)
+	fmt.print(primitive_string_name[type.primitive])
 	for a in type.array_len {
 		fmt.print("[")
 		print_expr(a)
@@ -39,10 +47,24 @@ print_body :: proc(body: AstBody) {
 			fmt.print("cond: ")
 			print_expr(s.cond)
 			fmt.println()
+			fmt.println("body: {")
+			print_body(s.body)
+			fmt.println("}")
 			fmt.println("}")
 		case ^AstReturnStmt:
+			fmt.print("return ")
+			if expr, ok := s.expr.?; ok {
+				print_expr(expr)
+			}
+			fmt.println()
 		case ^AstCallStmt:
+			print_expr(s.expr)
+			fmt.println()
 		case ^AstAssignStmt:
+			print_expr(s.lval)
+			fmt.print(" := ")
+			print_expr(s.rval)
+			fmt.println()
 		}
 	}
 }
@@ -62,7 +84,7 @@ print_module :: proc(m: ^Module) {
 		case ^AstFuncDecl:
 			fmt.println("func: {")
 			fmt.println("name:", d.name.tok.text)
-			fmt.print("ret_type:")
+			fmt.print("ret_type: ")
 			print_type(d.ret_type)
 			fmt.println()
 			fmt.println("params: {")
