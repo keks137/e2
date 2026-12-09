@@ -5,7 +5,7 @@ print_expr :: proc(expr: ^AstExpr) {
 		fmt.print(e.tok.text)
 	case ^AstBinaryExpr:
 		print_expr(e.lhs)
-		fmt.print(e.op.text)
+		fmt.print("",e.op.text,"")
 		print_expr(e.rhs)
 	case ^AstLiteral:
 		fmt.print(e.tok.text)

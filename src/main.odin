@@ -541,6 +541,7 @@ parse_compare :: proc(p: ^Parser) -> (expr: ^AstExpr) {
 	case .Equals, .NEquals, .Less, .LessEq, .More, .MoreEq:
 		op := advance_token(p)
 		bin := ast_new(p.m, op.pos, AstBinaryExpr)
+		expr = bin
 		bin.lhs = lhs
 		bin.op = op
 		if p.curr.kind == .LParen {
@@ -560,6 +561,7 @@ parse_and :: proc(p: ^Parser) -> (expr: ^AstExpr) {
 		op := expect_print(p, .And)
 		bin := ast_new(p.m, op.pos, AstBinaryExpr)
 		expr = bin
+		bin.op = op
 		bin.lhs = lhs
 		bin.rhs = parse_and(p)
 	}
@@ -572,6 +574,7 @@ parse_or :: proc(p: ^Parser) -> (expr: ^AstExpr) {
 		op := expect_print(p, .Or)
 		bin := ast_new(p.m, op.pos, AstBinaryExpr)
 		expr = bin
+		bin.op = op
 		bin.lhs = lhs
 		bin.rhs = parse_or(p)
 	}
