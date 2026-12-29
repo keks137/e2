@@ -332,7 +332,53 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 			e.entity = found
 		}
 	case ^AstBinaryExpr:
-		panic("TODO")
+		lhs: Operand
+		rhs: Operand
+		o.val = nil
+		o.mode = .RVal
+		o.type = lhs.type
+		check_expr(c, &lhs, e.lhs)
+		check_expr(c, &rhs, e.rhs)
+		if !types_equal(lhs.type, rhs.type) {
+			error(c.m, e.op.pos, "mismatching types: %v vs %v", lhs.type, rhs.type)
+		} else {
+			if lhs.mode == .Const {
+				lval_int, lint_ok := lhs.val.(i64)
+				lval_real, lreal_ok := lhs.val.(f64)
+				if rhs.mode == .Const {
+					rval_int, rint_ok := rhs.val.(i64)
+					rval_real, rreal_ok := rhs.val.(f64)
+					o.mode = .Const
+					#partial switch e.op.kind {
+					case .Add:
+						if lint_ok && rint_ok {
+							o.val = lval_int + rval_int
+						} else if lreal_ok && rreal_ok {
+							o.val = lval_real + rval_real
+						} else if lint_ok && rreal_ok {
+							o.val = cast(f64)lval_int + rval_real
+						} else if lreal_ok && rint_ok {
+							o.val = lval_real + cast(f64)rval_int
+						} else {
+							panic("unreachable")
+						}
+					case:
+						panic(fmt.tprint("unexpected operator:", e.op))
+					}
+				} else {
+					#partial switch e.op.kind {
+					}
+				}
+			} else if rhs.mode == .Const {
+				rval_int, rint_ok := rhs.val.(i64)
+				rval_real, rreal_ok := rhs.val.(f64)
+				panic("TODO")
+			} else {
+				#partial switch e.op.kind {
+				}
+				panic("TODO")
+			}
+		}
 	case ^AstLiteral:
 		#partial switch e.tok.kind {
 		case .Number:
@@ -429,6 +475,15 @@ check_stmt :: proc(c: ^Checker, stmt: ^AstStmt) {
 			error(c.m, s.lval.pos, "This can't be assigned to")
 		}
 		check_expr(c, &rval, s.rval)
+		if !types_equal(lval.type, rval.type) {
+			error(
+				c.m,
+				s.rval.pos,
+				"cannot assign to left-hand-side as types do not match, %v vs %v",
+				lval.type,
+				rval.type,
+			)
+		}
 	}
 }
 check_decl :: proc(c: ^Checker, decl: ^AstDecl) {
@@ -452,6 +507,6 @@ check :: proc(c: ^Checker, m: ^Module) {
 	}
 }
 import "core:fmt"
-import "core:slice"
 import "core:mem/virtual"
+import "core:slice"
 import "core:strconv"
