@@ -728,7 +728,9 @@ parse :: proc(p: ^Parser, m: ^Module) {
 
 }
 main :: proc() {
-	filename := os.args[1]
+	arg := os.args[1]
+	filename, _ := filepath.abs(arg)
+
 	file, err := os.read_entire_file(filename, context.allocator)
 	ensure(err == nil)
 	p := Parser{}
@@ -751,6 +753,9 @@ main :: proc() {
 	if m.error_count > 0 {
 		os.exit(1)
 	}
+
+	class_name := filepath.stem(filename)
+	generate(&c, class_name, fmt.tprintf("%s.class", class_name))
 	// print_module(&m)
 }
 import "base:intrinsics"
@@ -758,4 +763,5 @@ import "core:fmt"
 import "core:mem/"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:unicode/utf8"
