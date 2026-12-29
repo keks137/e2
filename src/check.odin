@@ -76,7 +76,7 @@ TypeKind :: enum {
 	Func,
 	Array,
 }
-Type :: struct #all_or_none {
+Type :: struct {
 	kind:    TypeKind,
 	variant: union {
 		TypePrimitive,
@@ -92,7 +92,7 @@ TypeArray :: struct {
 	lengths: [dynamic]i64,
 }
 
-TypeFunc :: struct {
+TypeFunc :: struct #all_or_none {
 	params: []^Entity,
 	ret:    Maybe(^Type),
 	scope:  ^Scope,
@@ -141,23 +141,34 @@ checker_init :: proc(c: ^Checker) {
 	scope_insert(s, e_real)
 	c.scope = scope_new(&c.arena, c.builtin_scope)
 	{
-		scope_push(c)
 		defer scope_pop(c)
-		scope_insert(
-			s,
-			entity_new(
-				c.builtin_module,
-				.Func,
-				Pos{},
-				"writeChar",
-				&Type {
-					kind = .Func,
-					variant = TypeFunc{params = nil, ret = t_int, scope = c.scope},
-				},
-				s,
-			),
-		)
+		scope_push(c)
+		param := entity_new(c.builtin_module, .Var, Pos{}, "character", t_int, c.scope)
+		params, _ := virtual.make(&c.arena, []^Entity, 1)
+		params[0] = param
+		type, _ := virtual.new(&c.arena, Type)
+		type^ = Type {
+			kind = .Func,
+			variant = TypeFunc{params = params, ret = t_int, scope = c.scope},
+		}
+		func := entity_new(c.builtin_module, .Func, Pos{}, "writeChar", type, s)
+		scope_insert(s, func)
 	}
+	{
+		defer scope_pop(c)
+		scope_push(c)
+		param := entity_new(c.builtin_module, .Var, Pos{}, "int", t_int, c.scope)
+		params, _ := virtual.make(&c.arena, []^Entity, 1)
+		params[0] = param
+		type, _ := virtual.new(&c.arena, Type)
+		type^ = Type {
+			kind = .Func,
+			variant = TypeFunc{params = params, ret = t_int, scope = c.scope},
+		}
+		func := entity_new(c.builtin_module, .Func, Pos{}, "writeInt", type, s)
+		scope_insert(s, func)
+	}
+
 
 }
 
@@ -380,11 +391,43 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 				} else {
 					#partial switch e.op.kind {
 					}
+					panic("TODO")
 				}
 			} else if rhs.mode == .Const {
 				rval_int, rint_ok := rhs.val.(i64)
 				rval_real, rreal_ok := rhs.val.(f64)
-				panic("TODO")
+				if rint_ok {
+					switch rval_int {
+					case 0:
+						#partial switch e.op.kind {
+						case .Add, .Sub:
+							o.expr = e.lhs
+						case .Star:
+							o.mode = .Const
+						}
+					case 1:
+						#partial switch e.op.kind {
+						case .Star, .Slash:
+							o.expr = e.lhs
+						}
+					}
+				} else {
+					switch rval_real {
+					case 0:
+						#partial switch e.op.kind {
+						case .Add, .Sub:
+							o.expr = e.lhs
+						case .Star:
+							o.mode = .Const
+						}
+					case 1:
+						#partial switch e.op.kind {
+						case .Star, .Slash:
+							o.expr = e.lhs
+						}
+					}
+					assert(rreal_ok, "We have a constant, one has to be ok")
+				}
 			}
 		}
 	case ^AstLiteral:
