@@ -523,9 +523,10 @@ AstReturnStmt :: struct {
 	expr:       Maybe(^AstExpr),
 }
 AstAssignStmt :: struct {
-	using base: AstStmt,
-	lval:       ^AstExpr,
-	rval:       ^AstExpr,
+	using base:    AstStmt,
+	lval:          ^AstExpr,
+	rval:          ^AstExpr,
+	assign_symbol: Token,
 }
 AstCallStmt :: struct {
 	using base: AstStmt,
@@ -615,7 +616,7 @@ parse_stmt :: proc(p: ^Parser) -> (ret: ^AstStmt) {
 			if p.curr.kind == .LBracket {
 				assign.lval = parse_array_access(p, ident)
 			}
-			expect_print(p, .Assign)
+			assign.assign_symbol = expect_print(p, .Assign)
 			assign.rval = parse_arith_expr(p)
 		}
 		expect_print(p, .Semi)

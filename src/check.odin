@@ -480,7 +480,7 @@ check_stmt :: proc(c: ^Checker, stmt: ^AstStmt) {
 		if !types_equal(lval.type, rval.type) {
 			error(
 				c.m,
-				s.lval.pos,
+				s.assign_symbol.pos,
 				"cannot assign to left-hand-side as types do not match, %v vs %v",
 				lval.type,
 				rval.type,
