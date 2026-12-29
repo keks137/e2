@@ -5,7 +5,7 @@ EntityKind :: enum {
 	Var,
 	Type,
 }
-Entity :: struct {
+Entity :: struct #all_or_none {
 	pos:   Pos,
 	kind:  EntityKind,
 	type:  ^Type,
@@ -19,11 +19,12 @@ Scope :: struct {
 	elems:  map[string]^Entity,
 }
 Checker :: struct {
-	arena:         virtual.Arena,
-	scope:         ^Scope,
-	builtin_scope: ^Scope,
-	m:             ^Module,
-	current_func:  Maybe(^Entity),
+	arena:          virtual.Arena,
+	scope:          ^Scope,
+	builtin_scope:  ^Scope,
+	builtin_module: ^Module,
+	m:              ^Module,
+	current_func:   Maybe(^Entity),
 }
 error :: proc(m: ^Module, pos: Pos, format: string, args: ..any) {
 	fmt.eprintf("%s:", m.filename)
@@ -77,11 +78,14 @@ TypeKind :: enum {
 }
 Type :: struct #all_or_none {
 	kind:    TypeKind,
-	name:    string,
 	variant: union {
+		TypePrimitive,
 		TypeFunc,
 		TypeArray,
 	},
+}
+TypePrimitive :: struct {
+	name: string,
 }
 TypeArray :: struct {
 	base:    ^Type,
@@ -95,20 +99,21 @@ TypeFunc :: struct {
 }
 @(require_results)
 entity_new :: proc(
-	arena: ^virtual.Arena,
+	m: ^Module,
 	kind: EntityKind,
 	pos: Pos,
 	name: string,
 	type: ^Type,
 	scope: ^Scope,
 ) -> ^Entity {
-	e, err := virtual.new(arena, Entity)
+	e, err := virtual.new(&m.arena, Entity)
 	_ = err
 	e.pos = pos
 	e.kind = kind
 	e.name = name
 	e.type = type
 	e.scope = scope
+	e.mod = m
 	return e
 }
 BuiltinId :: enum {
@@ -122,14 +127,16 @@ BuiltinId :: enum {
 }
 
 
-t_invalid := &Type{kind = .Invalid, name = "<invalid>", variant = nil}
-t_int := &Type{.Primitive, "int", nil}
-t_real := &Type{.Primitive, "real", nil}
+t_invalid := &Type{kind = .Invalid, variant = nil}
+t_int := &Type{.Primitive, TypePrimitive{"int"}}
+t_real := &Type{.Primitive, TypePrimitive{"real"}}
 checker_init :: proc(c: ^Checker) {
 	c.builtin_scope, _ = virtual.new(&c.arena, Scope)
+	c.builtin_module, _ = virtual.new(&c.arena, Module)
+	c.builtin_module.filename = "builtin"
 	s := c.builtin_scope
-	e_int := entity_new(&c.arena, .Type, Pos{}, "int", t_int, s)
-	e_real := entity_new(&c.arena, .Type, Pos{}, "real", t_real, s)
+	e_int := entity_new(c.builtin_module, .Type, Pos{}, "int", t_int, s)
+	e_real := entity_new(c.builtin_module, .Type, Pos{}, "real", t_real, s)
 	scope_insert(s, e_int)
 	scope_insert(s, e_real)
 	c.scope = scope_new(&c.arena, c.builtin_scope)
@@ -139,13 +146,12 @@ checker_init :: proc(c: ^Checker) {
 		scope_insert(
 			s,
 			entity_new(
-				&c.arena,
+				c.builtin_module,
 				.Func,
 				Pos{},
 				"writeChar",
 				&Type {
 					kind = .Func,
-					name = "writeChar",
 					variant = TypeFunc{params = nil, ret = t_int, scope = c.scope},
 				},
 				s,
@@ -183,7 +189,6 @@ check_type :: proc(c: ^Checker, ast_type: AstType) -> (type: ^Type) {
 			type, _ = virtual.new(&c.arena, Type)
 			type^ = {
 				kind = .Array,
-				name = base.name,
 				variant = TypeArray{base = base},
 			}
 			arr := &type.variant.(TypeArray)
@@ -217,7 +222,7 @@ check_decl_var :: proc(c: ^Checker, d: ^AstVarDecl) {
 		error(c.m, d.pos, "Redeclaration of %s", d.name.tok.text)
 		error(c.m, found.pos, "already declared here")
 	} else {
-		e := entity_new(&c.arena, .Var, d.pos, d.name.tok.text, type, c.scope)
+		e := entity_new(c.m, .Var, d.pos, d.name.tok.text, type, c.scope)
 		e.decl = d
 		d.name.entity = e
 		scope_insert(c.scope, e)
@@ -244,16 +249,15 @@ check_func_type :: proc(c: ^Checker, ret_type: Maybe(AstType), params: []AstPara
 	type.scope = c.scope
 	for p, i in params {
 		p_type := check_type(c, p.type)
-		e := entity_new(&c.arena, .Var, p.ident.pos, p.ident.tok.text, p_type, c.scope)
+		e := entity_new(c.m, .Var, p.ident.pos, p.ident.tok.text, p_type, c.scope)
 		p.ident.entity = e
 		scope_insert(c.scope, e)
 		type.params[i] = e
 	}
-
 	return t
 }
 check_decl_func :: proc(c: ^Checker, d: ^AstFuncDecl) {
-	e := entity_new(&c.arena, .Func, d.pos, d.name.tok.text, t_invalid, c.scope)
+	e := entity_new(c.m, .Func, d.pos, d.name.tok.text, t_invalid, c.scope)
 	e.decl = d
 	d.name.entity = e
 	scope_insert(c.scope, e)
@@ -334,12 +338,12 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 	case ^AstBinaryExpr:
 		lhs: Operand
 		rhs: Operand
+		check_expr(c, &lhs, e.lhs)
+		check_expr(c, &rhs, e.rhs)
 		o.val = nil
 		o.mode = .RVal
 		o.type = lhs.type
-		check_expr(c, &lhs, e.lhs)
-		check_expr(c, &rhs, e.rhs)
-		if !types_equal(lhs.type, rhs.type) {
+		if !types_equal(lhs.type, rhs.type) { 	// TODO: promotion
 			error(c.m, e.op.pos, "mismatching types: %v vs %v", lhs.type, rhs.type)
 		} else {
 			if lhs.mode == .Const {
@@ -372,10 +376,6 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 			} else if rhs.mode == .Const {
 				rval_int, rint_ok := rhs.val.(i64)
 				rval_real, rreal_ok := rhs.val.(f64)
-				panic("TODO")
-			} else {
-				#partial switch e.op.kind {
-				}
 				panic("TODO")
 			}
 		}
@@ -416,7 +416,9 @@ types_equal :: proc(x: ^Type, y: ^Type) -> bool {
 	case .Invalid:
 		return true // weird but why not
 	case .Primitive:
-		if x.name == y.name {return true}
+		a := x.variant.(TypePrimitive)
+		b := y.variant.(TypePrimitive)
+		if a.name == b.name {return true}
 	case .Func:
 
 	case .Array:
@@ -478,7 +480,7 @@ check_stmt :: proc(c: ^Checker, stmt: ^AstStmt) {
 		if !types_equal(lval.type, rval.type) {
 			error(
 				c.m,
-				s.rval.pos,
+				s.lval.pos,
 				"cannot assign to left-hand-side as types do not match, %v vs %v",
 				lval.type,
 				rval.type,

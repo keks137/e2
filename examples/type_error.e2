@@ -13,6 +13,7 @@ func add(a: int, b: int): int
 	var c: real;
 	a := a + b;
 	d := a + b;
+	mem[2] := a;
 	return c;
 end
 func sub(a: int, b: int): int[2]
