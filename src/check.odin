@@ -503,10 +503,29 @@ types_equal :: proc(x: ^Type, y: ^Type) -> bool {
 	}
 	return false
 }
+check_body :: proc(c: ^Checker, body: AstBody) {
+	for decl in body.decls {
+		check_decl_var(c, decl)
+	}
+	for stmt in body.stmts {
+		check_stmt(c, stmt)
+	}
+
+}
 check_stmt :: proc(c: ^Checker, stmt: ^AstStmt) {
 	switch s in stmt.variant {
 	case ^AstIfStmt:
-		panic("TODO")
+		cond: Operand
+		check_expr(c, &cond, s.cond)
+		if !operand_is_value(cond) {
+			error(c.m, s.cond.pos, "Condition needs to be a value")
+		} else {
+			check_body(c, s.body)
+			else_body, has_else := s.else_body.?
+			if has_else {
+				check_body(c, else_body)
+			}
+		}
 	case ^AstReturnStmt:
 		rval: Operand
 		rval.mode = .NoVal

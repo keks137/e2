@@ -32,6 +32,8 @@ func main(): int
 	a := void();
 	void(add());
 	add(sub(a,a),sub(a,a));
+	if void() then
+	end
 	if 0 then
 		void(1);
 	end

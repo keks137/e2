@@ -387,7 +387,6 @@ AstArrayAccess :: struct {
 	using base: AstExpr,
 	name:       ^AstIdent,
 	args:       [dynamic]^AstExpr,
-	lbrace:     Token,
 }
 AstLiteral :: struct {
 	using base: AstExpr,
