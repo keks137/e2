@@ -400,7 +400,34 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 	case ^AstCallExpr:
 		panic("TODO")
 	case ^AstArrayAccess:
-		panic("TODO")
+		name: Operand
+		check_expr(c, &name, e.name)
+		if name.type.kind != .Array {
+			error(c.m, e.pos, "Not an array, can't be indexed")
+		} else {
+			arr := name.type.variant.(TypeArray)
+			o.type = arr.base
+			o.val = nil
+			o.mode = .LVal
+			if len(e.args) != len(arr.lengths) {
+				error(
+					c.m,
+					e.pos,
+					"Invalid amount of indices for %i-dimensional array",
+					len(arr.lengths),
+				)
+			}
+			for arg in e.args {
+				op: Operand
+				check_expr(c, &op, arg)
+				switch op.mode {
+				case .LVal, .RVal, .Const:
+				// fine
+				case .NoVal, .Builtin, .Type, .Invalid:
+					error(c.m, arg.pos, "Index must be value, got %v", op.mode)
+				}
+			}
+		}
 	}
 
 }

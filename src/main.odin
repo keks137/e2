@@ -387,6 +387,7 @@ AstArrayAccess :: struct {
 	using base: AstExpr,
 	name:       ^AstIdent,
 	args:       [dynamic]^AstExpr,
+	lbrace:     Token,
 }
 AstLiteral :: struct {
 	using base: AstExpr,
@@ -742,9 +743,15 @@ main :: proc() {
 	m.src = p.tok.data
 	m.filename = p.tok.filename
 	parse(&p, &m)
+	if p.tok.error_count > 0 {
+		os.exit(1)
+	}
 	c := Checker{}
 	checker_init(&c)
 	check(&c, &m)
+	if m.error_count > 0 {
+		os.exit(1)
+	}
 	// print_module(&m)
 }
 import "base:intrinsics"
