@@ -30,6 +30,11 @@ func main(): int
 	var a: int;
 	mem();
 	a := void();
+	void(add());
+	add(sub(a,a),sub(a,a));
+	if 0 then
+		void(1);
+	end
 	return 0;
 end
 

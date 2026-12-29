@@ -316,6 +316,14 @@ assign_entity_to_operand :: proc(c: ^Checker, e: ^Entity, o: ^Operand, expr: ^As
 	}
 
 }
+@(require_results)
+operand_is_value :: proc(o: Operand) -> bool {
+	#partial switch o.mode {
+	case .RVal, .LVal, .Const:
+		return true
+	}
+	return false
+}
 check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 	defer {
 		o.expr = expr
@@ -398,7 +406,45 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 			error(c.m, e.tok.pos, "unknown literal")
 		}
 	case ^AstCallExpr:
-		panic("TODO")
+		name: Operand
+		check_expr(c, &name, e.name)
+		if name.type.kind != .Func {
+			error(c.m, e.pos, "Not a function, can't be called")
+		} else {
+			func := name.type.variant.(TypeFunc)
+			ret_type, has_ret := func.ret.?
+			o.val = nil
+			if has_ret {
+				o.type = ret_type
+				o.mode = .RVal
+			} else {
+				o.type = t_invalid
+				o.mode = .NoVal
+			}
+			if len(func.params) != len(e.args) {
+				error(c.m, e.pos, "Expected %i parameters, got %i", len(func.params), len(e.args))
+			} else {
+
+				for argument, i in e.args {
+					arg: Operand
+					check_expr(c, &arg, argument)
+					if operand_is_value(arg) {
+						if !types_equal(arg.type, func.params[i].type) {
+							error(
+								c.m,
+								argument.pos,
+								"Expected %v got %v",
+								func.params[i].type,
+								arg.type,
+							)
+						}
+					} else {
+						error(c.m, argument.pos, "Not a value")
+					}
+				}
+			}
+		}
+
 	case ^AstArrayAccess:
 		name: Operand
 		check_expr(c, &name, e.name)
