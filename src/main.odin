@@ -128,6 +128,8 @@ get_token :: proc(t: ^Tokenizer) -> (tok: Token) {
 		syntax_error(t, tok.pos, "illegal character found: %c", ch)
 	case utf8.RUNE_EOF, '\x00':
 		tok.kind = .EOF
+	case ',':
+		tok.kind = .Comma
 	case '{':
 		tok.kind = .LBrace
 	case '}':
@@ -168,6 +170,13 @@ get_token :: proc(t: ^Tokenizer) -> (tok: Token) {
 			tok.kind = .NEquals
 		} else {
 			syntax_error(t, tok.pos, "expected `!=`, lone ! is not a token")
+		}
+	case '#':
+		for t.offset < len(t.data) {
+			if t.ch == '\n' {
+				return get_token(t)
+			}
+			next_rune(t)
 		}
 	case '<':
 		if t.ch == '=' {
@@ -320,17 +329,21 @@ expect_print :: proc(p: ^Parser, kind: TokenKind) -> (Token, bool) #optional_ok 
 	return prev, false
 }
 Module :: struct {
-	arena: virtual.Arena `fmt:"-"`,
-	decls: [dynamic]^AstDecl,
+	arena:       virtual.Arena `fmt:"-"`,
+	decls:       [dynamic]^AstDecl,
+	filename:    string,
+	src:         string,
+	error_count: int,
+}
+AstParam :: struct {
+	ident: ^AstIdent,
+	type:  AstType,
 }
 AstFuncDecl :: struct {
 	using base: AstDecl,
 	name:       ^AstIdent,
-	ret_type:   AstType,
-	params:     [dynamic]struct {
-		ident: ^AstIdent,
-		type:  AstType,
-	},
+	ret_type:   Maybe(AstType),
+	params:     [dynamic]AstParam,
 	body:       AstBody,
 }
 AstVarDecl :: struct {
@@ -340,12 +353,8 @@ AstVarDecl :: struct {
 }
 AstType :: struct {
 	pos:       Pos,
-	primitive: Primitive,
+	name:      Token,
 	array_len: [dynamic]^AstExpr,
-}
-Primitive :: enum {
-	Int,
-	Real,
 }
 AstBinaryExpr :: struct {
 	using base: AstExpr,
@@ -353,8 +362,14 @@ AstBinaryExpr :: struct {
 	rhs:        ^AstExpr,
 	op:         Token,
 }
+ConstVal :: union {
+	i64,
+	f64,
+}
 AstExpr :: struct {
 	pos:     Pos,
+	val:     ConstVal,
+	type:    ^Type,
 	variant: union #shared_nil {
 		^AstIdent,
 		^AstBinaryExpr,
@@ -380,6 +395,7 @@ AstLiteral :: struct {
 AstIdent :: struct {
 	using base: AstExpr,
 	tok:        Token,
+	entity:     ^Entity,
 }
 AstDecl :: struct {
 	pos:     Pos,
@@ -483,20 +499,8 @@ parse_add_expr :: proc(p: ^Parser) -> (expr: ^AstExpr) {
 }
 parse_arith_expr :: parse_add_expr
 
-primitive_string_name := [Primitive]string {
-	.Int  = "int",
-	.Real = "real",
-}
 parse_type :: proc(p: ^Parser) -> (type: AstType) {
-	primitive_name := expect_print(p, .Ident)
-	switch primitive_name.text {
-	case primitive_string_name[.Int]:
-		type.primitive = .Int
-	case primitive_string_name[.Real]:
-		type.primitive = .Real
-	case:
-		syntax_error(&p.tok, primitive_name.pos, "Expected primitive, got %v", primitive_name.text)
-	}
+	type.name = expect_print(p, .Ident)
 	for p.curr.kind == .LBracket {
 		expect_print(p, .LBracket)
 		array_len := parse_arith_expr(p)
@@ -722,7 +726,6 @@ parse :: proc(p: ^Parser, m: ^Module) {
 	expect_print(p, .EOF)
 
 }
-
 main :: proc() {
 	filename := os.args[1]
 	file, err := os.read_entire_file(filename, context.allocator)
@@ -735,8 +738,13 @@ main :: proc() {
 	next_rune(&p.tok)
 	advance_token(&p)
 	m := Module{}
+	m.src = p.tok.data
+	m.filename = p.tok.filename
 	parse(&p, &m)
-	print_module(&m)
+	c := Checker{}
+	checker_init(&c)
+	check(&c, &m)
+	// print_module(&m)
 }
 import "base:intrinsics"
 import "core:fmt"

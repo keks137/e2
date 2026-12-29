@@ -29,7 +29,7 @@ print_expr :: proc(expr: ^AstExpr) {
 	}
 }
 print_type :: proc(type: AstType) {
-	fmt.print(primitive_string_name[type.primitive])
+	fmt.print(type.name)
 	for a in type.array_len {
 		fmt.print("[")
 		print_expr(a)
@@ -84,8 +84,10 @@ print_module :: proc(m: ^Module) {
 		case ^AstFuncDecl:
 			fmt.println("func: {")
 			fmt.println("name:", d.name.tok.text)
-			fmt.print("ret_type: ")
-			print_type(d.ret_type)
+			if ret_type, ok := d.ret_type.?; ok {
+				fmt.print("ret_type: ")
+				print_type(ret_type)
+			}
 			fmt.println()
 			fmt.println("params: {")
 			for p in d.params {

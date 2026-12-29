@@ -1,0 +1,22 @@
+var mem: int[51];
+var more: less;
+var less: more;
+var less: more;
+func void()
+end
+func add(a: int, b: int): int
+	var c: real;
+	a := a + b;
+	d := a + b;
+	return c;
+end
+func sub(a: int, b: int): int[2]
+	return a; # should error
+end
+func main(): int
+	var a: int;
+	mem();
+	a := void();
+	return 0;
+end
+

@@ -1,0 +1,457 @@
+package e2c
+EntityKind :: enum {
+	Invalid,
+	Func,
+	Var,
+	Type,
+}
+Entity :: struct {
+	pos:   Pos,
+	kind:  EntityKind,
+	type:  ^Type,
+	name:  string,
+	scope: ^Scope,
+	decl:  ^AstDecl,
+	mod:   ^Module,
+}
+Scope :: struct {
+	parent: ^Scope,
+	elems:  map[string]^Entity,
+}
+Checker :: struct {
+	arena:         virtual.Arena,
+	scope:         ^Scope,
+	builtin_scope: ^Scope,
+	m:             ^Module,
+	current_func:  Maybe(^Entity),
+}
+error :: proc(m: ^Module, pos: Pos, format: string, args: ..any) {
+	fmt.eprintf("%s:", m.filename)
+	fmt.eprintf("%d:%d Error: ", pos.line, pos.column)
+	fmt.eprintf(format, args = args)
+	source_line := m.src[pos.offset - pos.column + 1:]
+	tab_bonus := 0
+	for r, i in source_line {
+		if r == '\n' {
+			source_line = source_line[:i]
+			break
+		}
+		if r == '\t' {
+			tab_bonus += 7 // because 8 wide
+		}
+	}
+	fmt.eprintln()
+	fmt.eprintln(source_line)
+	for _ in 1 ..< pos.column + tab_bonus {
+		fmt.eprint(" ")
+	}
+	fmt.eprint("^")
+	fmt.eprintln()
+	m.error_count += 1
+}
+
+@(require_results)
+scope_lookup :: proc(s: ^Scope, name: string) -> (e: ^Entity, ok: bool) {
+	s := s
+	for s != nil {
+		e, ok = s.elems[name]
+		if ok {
+			return
+		}
+		s = s.parent
+	}
+	return
+}
+scope_insert :: proc(s: ^Scope, e: ^Entity) -> bool {
+	if e.name in s.elems {
+		error(e.mod, e.pos, "'%s' has already been defined in this scope", e.name)
+	}
+	s.elems[e.name] = e
+	return true
+}
+TypeKind :: enum {
+	Invalid,
+	Primitive,
+	Func,
+	Array,
+}
+Type :: struct #all_or_none {
+	kind:    TypeKind,
+	name:    string,
+	variant: union {
+		TypeFunc,
+		TypeArray,
+	},
+}
+TypeArray :: struct {
+	base:    ^Type,
+	lengths: [dynamic]i64,
+}
+
+TypeFunc :: struct {
+	params: []^Entity,
+	ret:    Maybe(^Type),
+	scope:  ^Scope,
+}
+@(require_results)
+entity_new :: proc(
+	arena: ^virtual.Arena,
+	kind: EntityKind,
+	pos: Pos,
+	name: string,
+	type: ^Type,
+	scope: ^Scope,
+) -> ^Entity {
+	e, err := virtual.new(arena, Entity)
+	_ = err
+	e.pos = pos
+	e.kind = kind
+	e.name = name
+	e.type = type
+	e.scope = scope
+	return e
+}
+BuiltinId :: enum {
+	WriteChar,
+	ReadChar,
+	WriteInt,
+	ReadInt,
+	WriteReal,
+	ReadReal,
+	Exit,
+}
+
+
+t_invalid := &Type{kind = .Invalid, name = "<invalid>", variant = nil}
+t_int := &Type{.Primitive, "int", nil}
+t_real := &Type{.Primitive, "real", nil}
+checker_init :: proc(c: ^Checker) {
+	c.builtin_scope, _ = virtual.new(&c.arena, Scope)
+	s := c.builtin_scope
+	e_int := entity_new(&c.arena, .Type, Pos{}, "int", t_int, s)
+	e_real := entity_new(&c.arena, .Type, Pos{}, "real", t_real, s)
+	scope_insert(s, e_int)
+	scope_insert(s, e_real)
+	c.scope = scope_new(&c.arena, c.builtin_scope)
+	{
+		scope_push(c)
+		defer scope_pop(c)
+		scope_insert(
+			s,
+			entity_new(
+				&c.arena,
+				.Func,
+				Pos{},
+				"writeChar",
+				&Type {
+					kind = .Func,
+					name = "writeChar",
+					variant = TypeFunc{params = nil, ret = t_int, scope = c.scope},
+				},
+				s,
+			),
+		)
+	}
+
+}
+
+find_base_type :: proc(c: ^Checker, ast_type: AstType) -> (found: ^Entity, ok: bool) {
+	found, ok = scope_lookup(c.scope, ast_type.name.text)
+	if !ok {
+		error(c.m, ast_type.name.pos, "Undeclared type: %s", ast_type.name.text)
+	} else {
+		if found.kind != .Type {
+			error(c.m, ast_type.name.pos, "Not a type: %s", ast_type.name.text)
+			error(
+				c.m,
+				found.pos,
+				"%s is actually a %s, declared here",
+				ast_type.name.text,
+				found.kind,
+			)
+		}
+	}
+	return
+}
+check_type :: proc(c: ^Checker, ast_type: AstType) -> (type: ^Type) {
+	type = t_invalid
+	found, ok := find_base_type(c, ast_type)
+	if ok {
+		type = found.type
+		if len(ast_type.array_len) > 0 {
+			base := found.type
+			type, _ = virtual.new(&c.arena, Type)
+			type^ = {
+				kind = .Array,
+				name = base.name,
+				variant = TypeArray{base = base},
+			}
+			arr := &type.variant.(TypeArray)
+			for arr_len_expr in ast_type.array_len {
+				o: Operand
+				check_expr(c, &o, arr_len_expr)
+				if o.mode != .Const {
+					error(
+						c.m,
+						arr_len_expr.pos,
+						"Length of array must be computable at compile-time",
+					)
+				} else if length, ok_length := o.val.(i64); ok_length {
+					if length >= 0 {
+						append(&arr.lengths, length)
+					} else {
+						error(c.m, arr_len_expr.pos, "Length must be >= 0")
+					}
+				} else {
+					error(c.m, arr_len_expr.pos, "Length of an array must be an int")
+				}
+			}
+		}
+	}
+	return
+}
+check_decl_var :: proc(c: ^Checker, d: ^AstVarDecl) {
+	type := check_type(c, d.type)
+	found, ok := c.scope.elems[d.name.tok.text]
+	if ok && found.kind != .Type {
+		error(c.m, d.pos, "Redeclaration of %s", d.name.tok.text)
+		error(c.m, found.pos, "already declared here")
+	} else {
+		e := entity_new(&c.arena, .Var, d.pos, d.name.tok.text, type, c.scope)
+		e.decl = d
+		d.name.entity = e
+		scope_insert(c.scope, e)
+	}
+}
+scope_push :: proc(c: ^Checker) -> ^Scope {
+	c.scope = scope_new(&c.arena, c.scope)
+	return c.scope
+}
+scope_pop :: proc(c: ^Checker) -> ^Scope {
+	s := c.scope
+	c.scope = s.parent
+	return s
+}
+check_func_type :: proc(c: ^Checker, ret_type: Maybe(AstType), params: []AstParam) -> ^Type {
+	t, _ := virtual.new(&c.arena, Type)
+	t.kind = .Func
+	t.variant = TypeFunc{}
+	type := &t.variant.(TypeFunc)
+	if ret, ok := ret_type.?; ok {
+		type.ret = check_type(c, ret)
+	}
+	type.params, _ = virtual.make(&c.arena, []^Entity, len(params))
+	type.scope = c.scope
+	for p, i in params {
+		p_type := check_type(c, p.type)
+		e := entity_new(&c.arena, .Var, p.ident.pos, p.ident.tok.text, p_type, c.scope)
+		p.ident.entity = e
+		scope_insert(c.scope, e)
+		type.params[i] = e
+	}
+
+	return t
+}
+check_decl_func :: proc(c: ^Checker, d: ^AstFuncDecl) {
+	e := entity_new(&c.arena, .Func, d.pos, d.name.tok.text, t_invalid, c.scope)
+	e.decl = d
+	d.name.entity = e
+	scope_insert(c.scope, e)
+	scope_push(c)
+	defer scope_pop(c)
+	e.type = check_func_type(c, d.ret_type, d.params[:])
+	assert(c.current_func == nil)
+	c.current_func = e
+	defer c.current_func = nil
+	for decl in d.body.decls {
+		check_decl_var(c, decl)
+	}
+	for stmt in d.body.stmts {
+		check_stmt(c, stmt)
+	}
+}
+AddressingMode :: enum {
+	Invalid,
+	NoVal,
+	LVal,
+	RVal,
+	Builtin,
+	Const,
+	Type,
+}
+// intermediate value for type checks
+Operand :: struct {
+	expr: ^AstExpr,
+	mode: AddressingMode,
+	type: ^Type,
+	val:  ConstVal,
+}
+
+assign_entity_to_operand :: proc(c: ^Checker, e: ^Entity, o: ^Operand, expr: ^AstExpr) {
+	switch e.kind {
+	case .Invalid:
+		error(c.m, e.pos, "invalid entity")
+		o.mode = .Invalid
+		o.type = t_invalid
+		o.val = nil
+	case .Type:
+		o.mode = .Type
+		o.type = e.type
+		o.expr = expr
+		o.val = nil
+	case .Var:
+		o.mode = .LVal
+		o.type = e.type
+		o.expr = expr
+		o.val = nil
+	case .Func:
+		o.mode = .RVal
+		o.type = e.type
+		o.expr = expr
+		o.val = nil
+	}
+
+}
+check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
+	defer {
+		o.expr = expr
+		expr.type = o.type
+		if o.mode == .Const {
+			expr.val = o.val
+		}
+	}
+	switch e in expr.variant {
+	case ^AstIdent:
+		found, ok := scope_lookup(c.scope, e.tok.text)
+		if !ok {
+			error(c.m, e.pos, "'%s' has not been declared in scope", e.tok.text)
+			o.type = t_invalid
+			o.mode = .Invalid
+		} else {
+			assign_entity_to_operand(c, found, o, expr)
+			e.entity = found
+		}
+	case ^AstBinaryExpr:
+		panic("TODO")
+	case ^AstLiteral:
+		#partial switch e.tok.kind {
+		case .Number:
+			o.mode = .Const
+			o.expr = expr
+			int_val, ok_int := strconv.parse_i64(e.tok.text)
+			if ok_int {
+				o.type = t_int
+				o.val = int_val
+			} else if real_val, ok_real := strconv.parse_f64(e.tok.text); ok_real {
+				o.type = t_real
+				o.val = real_val
+			} else {
+				error(c.m, e.tok.pos, "Invalid number: %s", e.tok.text)
+			}
+		case:
+			error(c.m, e.tok.pos, "unknown literal")
+		}
+	case ^AstCallExpr:
+		panic("TODO")
+	case ^AstArrayAccess:
+		panic("TODO")
+	}
+
+}
+tprint_type :: proc(t: ^Type) -> string {
+	return "TODO:"
+}
+@(require_results)
+types_equal :: proc(x: ^Type, y: ^Type) -> bool {
+	if x == y {return true}
+	if x == nil || y == nil {return false}
+	if x.kind != y.kind {return false}
+	switch x.kind {
+	case .Invalid:
+		return true // weird but why not
+	case .Primitive:
+		if x.name == y.name {return true}
+	case .Func:
+
+	case .Array:
+		a := x.variant.(TypeArray)
+		b := y.variant.(TypeArray)
+		types_equal(a.base, b.base) or_return
+		slice.equal(a.lengths[:], b.lengths[:]) or_return
+		return true
+	}
+	return false
+}
+check_stmt :: proc(c: ^Checker, stmt: ^AstStmt) {
+	switch s in stmt.variant {
+	case ^AstIfStmt:
+		panic("TODO")
+	case ^AstReturnStmt:
+		rval: Operand
+		rval.mode = .NoVal
+		curr_func, ok_func := c.current_func.?
+		if !ok_func {
+			error(c.m, s.pos, "Not in a function")
+		} else {
+			func := curr_func.type.variant.(TypeFunc)
+			ret, ok_ret := s.expr.?
+			if ok_ret {
+				check_expr(c, &rval, ret)
+
+			}
+			if func_ret, func_ok_ret := func.ret.?; func_ok_ret {
+				// unsure how robust this pointer comparison is, but oh well
+				if ok_ret && !types_equal(rval.type, func_ret) {
+					error(
+						c.m,
+						s.expr.?.pos,
+						"Function returns wrong type: expected %v, got %v",
+						func_ret,
+						rval.type,
+					)
+				}
+			} else {
+				if ok_ret && rval.mode != .NoVal {
+					error(c.m, s.expr.?.pos, "Function doesn't return a value")
+				}
+			}
+
+		}
+
+	case ^AstCallStmt:
+		o: Operand
+		check_expr(c, &o, s.expr)
+	case ^AstAssignStmt:
+		lval: Operand
+		rval: Operand
+		check_expr(c, &lval, s.lval)
+		if lval.mode != .LVal {
+			error(c.m, s.lval.pos, "This can't be assigned to")
+		}
+		check_expr(c, &rval, s.rval)
+	}
+}
+check_decl :: proc(c: ^Checker, decl: ^AstDecl) {
+	switch d in decl.variant {
+	case ^AstVarDecl:
+		check_decl_var(c, d)
+	case ^AstFuncDecl:
+		check_decl_func(c, d)
+	}
+}
+@(require_results)
+scope_new :: proc(arena: ^virtual.Arena, parent: ^Scope) -> ^Scope {
+	s, _ := virtual.new(arena, Scope)
+	s.parent = parent
+	return s
+}
+check :: proc(c: ^Checker, m: ^Module) {
+	c.m = m
+	for decl in m.decls {
+		check_decl(c, decl)
+	}
+}
+import "core:fmt"
+import "core:slice"
+import "core:mem/virtual"
+import "core:strconv"
