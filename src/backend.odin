@@ -57,6 +57,7 @@ look_for_const_stmt :: proc(p: ^UnconstPool, stmt: ^AstStmt) {
 	}
 
 }
+
 look_for_const_expr :: proc(p: ^UnconstPool, expr: ^AstExpr) {
 	if expr.val.data != nil {
 		val_int, int_ok := expr.val.data.(i64)
@@ -76,7 +77,7 @@ look_for_const_expr :: proc(p: ^UnconstPool, expr: ^AstExpr) {
 		case ^AstLiteral:
 			panic("TODO")
 		case ^AstCallExpr:
-			panic("TODO")
+
 		case ^AstArrayAccess:
 			panic("TODO")
 		}
@@ -104,7 +105,9 @@ gen_expr :: proc(p: ^UnconstPool, expr: ^AstExpr) {
 		case ^AstLiteral:
 			panic("TODO")
 		case ^AstCallExpr:
-			panic("TODO")
+			const_id := p.id_le[e.name.entity.methodref_id]
+			assert(const_id != 0)
+			jvm.emit(p.b, .INVOKESTATIC, jvm.op_cp(const_id))
 		case ^AstArrayAccess:
 			panic("TODO")
 		}
@@ -125,6 +128,15 @@ gen_stmt :: proc(p: ^UnconstPool, stmt: ^AstStmt) {
 		panic("TODO")
 	}
 }
+builtin_name := [BuiltinId]string {
+	.WriteChar = "writeChar",
+	.ReadChar  = "readChar",
+	.WriteInt  = "writeInt",
+	.ReadInt   = "readInt",
+	.WriteReal = "writeReal",
+	.ReadReal  = "readReal",
+	.Exit      = "exit",
+}
 generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool) {
 	out_decl: bytes.Buffer
 	out := &out_decl
@@ -132,11 +144,11 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 	pool.c = c
 	unconst_add(&pool, Unconst{}) // nil
 	object_class := unconst_add(&pool, Unconst{UnconstClass{name = "java/lang/Object"}})
-	this_class := unconst_add(&pool, Unconst{UnconstClass{name = class_name}})
+	pool.this_class = unconst_add(&pool, Unconst{UnconstClass{name = class_name}})
 	pool.code_attr_name = unconst_add(&pool, Unconst{UnconstUtf8{"Code"}})
 	source_file_attr_name := unconst_add(&pool, Unconst{UnconstUtf8{"SourceFile"}})
 	main_method_name := unconst_add(&pool, Unconst{UnconstUtf8{"main"}})
-	source_file_name := unconst_add(&pool, Unconst{UnconstUtf8{"hello.jappy"}})
+	source_file_name := unconst_add(&pool, Unconst{UnconstUtf8{c.m.filename}})
 	main_method_descriptor := unconst_add(&pool, Unconst{UnconstUtf8{"([Ljava/lang/String;)V"}})
 	e2main_descriptor := unconst_add(&pool, Unconst{UnconstUtf8{"()J"}})
 	system_class := unconst_add(&pool, Unconst{UnconstClass{name = "java/lang/System"}})
@@ -144,7 +156,10 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 	e2main_methodref := unconst_add(
 		&pool,
 		Unconst {
-			UnconstMethodref{class = this_class, name_and_type = {name = "main", type = "()J"}},
+			UnconstMethodref {
+				class = pool.this_class,
+				name_and_type = {name = "main", type = "()J"},
+			},
 		},
 	)
 	sys_exit := unconst_add(
@@ -182,6 +197,10 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 				&pool,
 				Unconst{UnconstNameAndTypeManual{gen.name, gen.type}},
 			)
+			d.name.entity.methodref_id = unconst_add(
+				&pool,
+				Unconst{UnconstMethodrefManual{pool.this_class, d.name.entity.unconst_id}},
+			)
 			for s in d.body.stmts {
 				look_for_const_stmt(&pool, s)
 			}
@@ -199,7 +218,7 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 	bytes.buffer_write(out, bytes.buffer_to_bytes(&pool.buf))
 	header2 := ClassHeader2 {
 		access_flags     = transmute(u16be)AccessFlags{.Public}, // TODO: add .Super
-		this_class       = pool.id_to_const_id[this_class],
+		this_class       = pool.id_to_const_id[pool.this_class],
 		super_class      = pool.id_to_const_id[object_class],
 		interfaces_count = 0,
 	}
@@ -576,6 +595,7 @@ UnconstPool :: struct {
 	global_lookup:  map[string]u16be, // write 0 to request
 	c:              ^Checker,
 	b:              ^jvm.Builder,
+	this_class:     int,
 }
 GenerateFunc :: struct {
 	name: int,
@@ -591,6 +611,7 @@ Unconst :: struct {
 		UnconstMethodref,
 		UnconstFieldref,
 		UnconstNameAndTypeManual,
+		UnconstMethodrefManual,
 	},
 }
 UnconstLong :: struct {
@@ -611,6 +632,10 @@ UnconstNameAndType :: struct {
 	type: string,
 }
 UnconstFieldref :: distinct UnconstMethodref
+UnconstMethodrefManual :: struct {
+	class:         int, //preexisting id
+	name_and_type: int,
+}
 UnconstMethodref :: struct {
 	class:         int, //preexisting id
 	name_and_type: UnconstNameAndType,
@@ -694,6 +719,17 @@ unconst_write :: proc(pool: ^UnconstPool) {
 			pool.count += 1
 		case UnconstFieldref:
 			panic("TODO: copy Methodref")
+		case UnconstMethodrefManual:
+			assert(e.class < pool.count, "Classes must be forward-declared here")
+			class := pool.id_to_const_id[e.class]
+			nat := pool.id_to_const_id[e.name_and_type]
+			info := ConstMethodrefInfo {
+				tag                 = .Methodref,
+				class_index         = class,
+				name_and_type_index = nat,
+			}
+			bytes.buffer_write(&pool.buf, bytes_from_type(&info))
+			pool.count += 1
 		case UnconstMethodref:
 			assert(e.class < pool.count, "Classes must be forward-declared here")
 			class := pool.id_to_const_id[e.class]

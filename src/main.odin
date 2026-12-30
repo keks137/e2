@@ -730,7 +730,41 @@ parse :: proc(p: ^Parser, m: ^Module) {
 	expect_print(p, .EOF)
 
 }
+PROFILING :: true
+when PROFILING {
+	SCOPED_EVENT :: spall.SCOPED_EVENT
+	spall_ctx: spall.Context
+	@(thread_local)
+	spall_buffer: spall.Buffer
+	@(instrumentation_enter)
+	spall_enter :: proc "contextless" (
+		proc_address, call_site_return_address: rawptr,
+		loc: runtime.Source_Code_Location,
+	) {
+		spall._buffer_begin(&spall_ctx, &spall_buffer, "", "", loc)
+	}
+
+	@(instrumentation_exit)
+	spall_exit :: proc "contextless" (
+		proc_address, call_site_return_address: rawptr,
+		loc: runtime.Source_Code_Location,
+	) {
+		spall._buffer_end(&spall_ctx, &spall_buffer)
+	}
+}
 main :: proc() {
+	when PROFILING {
+		spall_ctx = spall.context_create("trace_test.spall")
+		defer spall.context_destroy(&spall_ctx)
+
+		buffer_backing := make([]u8, spall.BUFFER_DEFAULT_SIZE)
+		defer delete(buffer_backing)
+
+		spall_buffer = spall.buffer_create(buffer_backing, u32(sync.current_thread_id()))
+		defer spall.buffer_destroy(&spall_ctx, &spall_buffer)
+
+		SCOPED_EVENT(&spall_ctx, &spall_buffer, #procedure)
+	}
 	arg := os.args[1]
 	filename, _ := filepath.abs(arg)
 
@@ -759,16 +793,18 @@ main :: proc() {
 	}
 
 	class_name := filepath.stem(filename)
-	fmt.println(filename,class_name)
 	if !generate(&c, class_name, fmt.tprintf("%s.class", class_name)) {
 		os.exit(1)
 	}
 	// print_module(&m)
 }
 import "base:intrinsics"
+import "base:runtime"
 import "core:fmt"
 import "core:mem/"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
+import "core:prof/spall"
+import "core:sync"
 import "core:unicode/utf8"

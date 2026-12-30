@@ -14,6 +14,7 @@ Entity :: struct #all_or_none {
 	decl:       ^AstDecl,
 	mod:        ^Module,
 	unconst_id: int,
+	methodref_id: int,
 }
 Scope :: struct {
 	parent: ^Scope,
@@ -153,7 +154,7 @@ checker_init :: proc(c: ^Checker) {
 			kind = .Func,
 			variant = TypeFunc{params = params, ret = t_int, scope = c.scope},
 		}
-		func := entity_new(c.builtin_module, .Func, Pos{}, "writeChar", type, s)
+		func := entity_new(c.builtin_module, .Func, Pos{}, builtin_name[.WriteChar], type, s)
 		scope_insert(s, func)
 	}
 	{
@@ -283,9 +284,7 @@ check_decl_func :: proc(c: ^Checker, d: ^AstFuncDecl) {
 	for decl in d.body.decls {
 		check_decl_var(c, decl)
 	}
-	for stmt in d.body.stmts {
-		check_stmt(c, stmt)
-	}
+
 }
 AddressingMode :: enum {
 	Invalid,
@@ -654,6 +653,16 @@ check :: proc(c: ^Checker, m: ^Module) {
 	c.m = m
 	for decl in m.decls {
 		check_decl(c, decl)
+	}
+	for decl in m.decls {
+		d, is_func := decl.variant.(^AstFuncDecl)
+		if is_func {
+			for stmt in d.body.stmts {
+				c.current_func = d.name.entity
+				defer c.current_func = nil
+				check_stmt(c, stmt)
+			}
+		}
 	}
 }
 import "core:fmt"
