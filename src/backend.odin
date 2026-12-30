@@ -51,7 +51,7 @@ look_for_const_stmt :: proc(p: ^UnconstPool, stmt: ^AstStmt) {
 			look_for_const_expr(p, expr)
 		}
 	case ^AstCallStmt:
-		panic("TODO")
+		look_for_const_expr(p, s.expr)
 	case ^AstAssignStmt:
 		panic("TODO")
 	}
@@ -77,7 +77,9 @@ look_for_const_expr :: proc(p: ^UnconstPool, expr: ^AstExpr) {
 		case ^AstLiteral:
 			panic("TODO")
 		case ^AstCallExpr:
-
+			for arg in e.args {
+				look_for_const_expr(p, arg)
+			}
 		case ^AstArrayAccess:
 			panic("TODO")
 		}
@@ -105,6 +107,9 @@ gen_expr :: proc(p: ^UnconstPool, expr: ^AstExpr) {
 		case ^AstLiteral:
 			panic("TODO")
 		case ^AstCallExpr:
+			for arg in e.args {
+				gen_expr(p, arg)
+			}
 			const_id := p.id_le[e.name.entity.methodref_id]
 			assert(const_id != 0)
 			jvm.emit(p.b, .INVOKESTATIC, jvm.op_cp(const_id))
@@ -123,7 +128,7 @@ gen_stmt :: proc(p: ^UnconstPool, stmt: ^AstStmt) {
 		}
 		jvm.emit(p.b, .LRETURN)
 	case ^AstCallStmt:
-		panic("TODO")
+		gen_expr(p, s.expr)
 	case ^AstAssignStmt:
 		panic("TODO")
 	}
@@ -137,6 +142,8 @@ builtin_name := [BuiltinId]string {
 	.ReadReal  = "readReal",
 	.Exit      = "exit",
 }
+builtin_entity := [BuiltinId]^Entity{}
+builtin_generatefunc := [BuiltinId]GenerateFunc{}
 generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool) {
 	out_decl: bytes.Buffer
 	out := &out_decl
@@ -153,6 +160,42 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 	e2main_descriptor := unconst_add(&pool, Unconst{UnconstUtf8{"()J"}})
 	system_class := unconst_add(&pool, Unconst{UnconstClass{name = "java/lang/System"}})
 	printstream_class := unconst_add(&pool, Unconst{UnconstClass{name = "java/io/PrintStream"}})
+	printstream_println := unconst_add(
+		&pool,
+		Unconst {
+			UnconstMethodref {
+				class = printstream_class,
+				name_and_type = {name = "println", type = "(Ljava/lang/String;)V"},
+			},
+		},
+	)
+	printstream_print_char := unconst_add(
+		&pool,
+		Unconst {
+			UnconstMethodref {
+				class = printstream_class,
+				name_and_type = {name = "print", type = "(C)V"},
+			},
+		},
+	)
+	printstream_print_long := unconst_add(
+		&pool,
+		Unconst {
+			UnconstMethodref {
+				class = printstream_class,
+				name_and_type = {name = "print", type = "(J)V"},
+			},
+		},
+	)
+	sys_out := unconst_add(
+		&pool,
+		Unconst {
+			UnconstFieldref {
+				class = system_class,
+				name_and_type = {name = "out", type = "Ljava/io/PrintStream;"},
+			},
+		},
+	)
 	e2main_methodref := unconst_add(
 		&pool,
 		Unconst {
@@ -207,6 +250,25 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 			append(&pool.funcs, gen)
 		}
 	}
+	for builtin, i in builtin_entity {
+		if builtin != nil { 	// TODO: add all builtins to remove this check
+			pool.method_count += 1
+			gen := &builtin_generatefunc[i]
+			gen.name = unconst_add(&pool, Unconst{UnconstUtf8{builtin.name}})
+			gen.type = unconst_add(
+				&pool,
+				Unconst{UnconstUtf8{type_to_typestring(builtin.type, &c.arena)}},
+			)
+			builtin.unconst_id = unconst_add(
+				&pool,
+				Unconst{UnconstNameAndTypeManual{gen.name, gen.type}},
+			)
+			builtin.methodref_id = unconst_add(
+				&pool,
+				Unconst{UnconstMethodrefManual{pool.this_class, builtin.unconst_id}},
+			)
+		}
+	}
 	unconst_write(&pool)
 	header := ClassHeader {
 		magic               = 0xCAFEBABE,
@@ -249,14 +311,29 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 		for stmt in func.func.body.stmts {
 			gen_stmt(&pool, stmt)
 		}
+		ret, has_ret := func.func.ret_type.?
+		if has_ret {
+			switch ret.name.text {
+			case "int":
+				jvm.emit(&b, .BIPUSH, jvm.op_byte(0))
+				jvm.emit(&b, .I2L)
+				jvm.emit(&b, .LRETURN)
+			case "real":
+				jvm.emit(&b, .BIPUSH, jvm.op_byte(0))
+				jvm.emit(&b, .I2D)
+				jvm.emit(&b, .DRETURN)
+			case:
+				panic(fmt.tprint("TODO:", ret))
+			}
+		}
 		code_max_len := jvm.encoded_ops_size(b.ops[:])
 		code_buf := make([]u8, code_max_len, context.temp_allocator)
 		relocs := make([dynamic]jvm.Relocation, context.temp_allocator)
 		errors := make([dynamic]jvm.Error, context.temp_allocator)
-		code_len, ok := jvm.encode_ops(b.ops[:], code_buf, &relocs, &errors)
+		code_len, ok_code := jvm.encode_ops(b.ops[:], code_buf, &relocs, &errors)
 		code := code_buf[:code_len]
 		assert(len(relocs) == 0) // we aren't using any for now
-		if !ok {
+		if !ok_code {
 			for e in errors {
 				fmt.eprintln(jvm.tformat_error(e, b.ops[:]))
 			}
@@ -283,15 +360,83 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 		code_buf := make([]u8, code_max_len, context.temp_allocator)
 		relocs := make([dynamic]jvm.Relocation, context.temp_allocator)
 		errors := make([dynamic]jvm.Error, context.temp_allocator)
-		code_len, ok := jvm.encode_ops(b.ops[:], code_buf, &relocs, &errors)
+		code_len, ok_code := jvm.encode_ops(b.ops[:], code_buf, &relocs, &errors)
 		assert(len(relocs) == 0) // we aren't using any for now
-		if !ok {
+		if !ok_code {
 			for e in errors {
 				fmt.eprintln(jvm.tformat_error(e, b.ops[:]))
 			}
 			return
 		}
 		code := code_buf[:code_len]
+		gen_func_tail(out, code, &pool)
+	}
+	{
+		func := builtin_generatefunc[.WriteChar]
+		func_header := MethodInfo {
+			access_flags     = transmute(u16be)AccessFlags{.Public, .Static},
+			name_index       = pool.id_to_const_id[func.name],
+			descriptor_index = pool.id_to_const_id[func.type],
+			attributes_count = 1,
+		}
+		bytes.buffer_write(out, bytes_from_type(&func_header.header))
+		b := jvm.builder_make()
+		pool.b = &b
+		defer pool.b = nil
+		jvm.emit(&b, .GETSTATIC, jvm.op_cp(pool.id_le[sys_out]))
+		jvm.emit(&b, .LLOAD_0)
+		jvm.emit(&b, .L2I)
+		jvm.emit(&b, .I2C)
+		jvm.emit(&b, .INVOKEVIRTUAL, jvm.op_cp(pool.id_le[printstream_print_char]))
+		jvm.emit(&b, .BIPUSH, jvm.op_byte(1))
+		jvm.emit(&b, .I2L)
+		jvm.emit(&b, .LRETURN)
+		code_max_len := jvm.encoded_ops_size(b.ops[:])
+		code_buf := make([]u8, code_max_len, context.temp_allocator)
+		relocs := make([dynamic]jvm.Relocation, context.temp_allocator)
+		errors := make([dynamic]jvm.Error, context.temp_allocator)
+		code_len, ok_code := jvm.encode_ops(b.ops[:], code_buf, &relocs, &errors)
+		code := code_buf[:code_len]
+		assert(len(relocs) == 0) // we aren't using any for now
+		if !ok_code {
+			for e in errors {
+				fmt.eprintln(jvm.tformat_error(e, b.ops[:]))
+			}
+			return
+		}
+		gen_func_tail(out, code, &pool)
+	}
+	{
+		func := builtin_generatefunc[.WriteInt]
+		func_header := MethodInfo {
+			access_flags     = transmute(u16be)AccessFlags{.Public, .Static},
+			name_index       = pool.id_to_const_id[func.name],
+			descriptor_index = pool.id_to_const_id[func.type],
+			attributes_count = 1,
+		}
+		bytes.buffer_write(out, bytes_from_type(&func_header.header))
+		b := jvm.builder_make()
+		pool.b = &b
+		defer pool.b = nil
+		jvm.emit(&b, .GETSTATIC, jvm.op_cp(pool.id_le[sys_out]))
+		jvm.emit(&b, .LLOAD_0)
+		jvm.emit(&b, .INVOKEVIRTUAL, jvm.op_cp(pool.id_le[printstream_print_long]))
+		jvm.emit(&b, .BIPUSH, jvm.op_byte(1))
+		jvm.emit(&b, .I2L)
+		jvm.emit(&b, .LRETURN)
+		code_max_len := jvm.encoded_ops_size(b.ops[:])
+		code_buf := make([]u8, code_max_len, context.temp_allocator)
+		relocs := make([dynamic]jvm.Relocation, context.temp_allocator)
+		errors := make([dynamic]jvm.Error, context.temp_allocator)
+		code_len, ok_code := jvm.encode_ops(b.ops[:], code_buf, &relocs, &errors)
+		code := code_buf[:code_len]
+		assert(len(relocs) == 0) // we aren't using any for now
+		if !ok_code {
+			for e in errors {
+				fmt.eprintln(jvm.tformat_error(e, b.ops[:]))
+			}
+			return
+		}
 		gen_func_tail(out, code, &pool)
 	}
 
@@ -326,7 +471,7 @@ gen_func_tail :: proc(out: ^bytes.Buffer, code: []u8, pool: ^UnconstPool) {
 	bytes.buffer_write(out, bytes_from_type(&code_info.header))
 	code_header := CodeAttributeHeader {
 		max_stack   = 256, // TODO: actually calculate these
-		max_locals  = 1,
+		max_locals  = 32, // TODO: actually calculate these
 		code_length = u32be(len(code)),
 	}
 	bytes.buffer_write(out, bytes_from_type(&code_header))
@@ -717,8 +862,6 @@ unconst_write :: proc(pool: ^UnconstPool) {
 			bytes.buffer_write(&pool.buf, bytes_from_type(&str.header))
 			bytes.buffer_write(&pool.buf, str_bytes)
 			pool.count += 1
-		case UnconstFieldref:
-			panic("TODO: copy Methodref")
 		case UnconstMethodrefManual:
 			assert(e.class < pool.count, "Classes must be forward-declared here")
 			class := pool.id_to_const_id[e.class]
@@ -730,6 +873,46 @@ unconst_write :: proc(pool: ^UnconstPool) {
 			}
 			bytes.buffer_write(&pool.buf, bytes_from_type(&info))
 			pool.count += 1
+		case UnconstFieldref:
+			assert(e.class < pool.count, "Classes must be forward-declared here")
+			class := pool.id_to_const_id[e.class]
+			info := ConstFieldrefInfo {
+				tag                 = .Fieldref,
+				class_index         = class,
+				name_and_type_index = own_id + 1,
+			}
+			bytes.buffer_write(&pool.buf, bytes_from_type(&info))
+			pool.count += 1
+			own_id += 1
+			nat := ConstNameAndTypeInfo {
+				tag              = .NameAndType,
+				name_index       = own_id + 1,
+				descriptor_index = own_id + 2,
+			}
+			bytes.buffer_write(&pool.buf, bytes_from_type(&nat))
+			pool.count += 1
+			{
+				str_bytes := transmute([]u8)e.name_and_type.name
+				str := ConstUtf8Info {
+					tag    = .Utf8,
+					length = u16be(len(str_bytes)),
+				}
+				bytes.buffer_write(&pool.buf, bytes_from_type(&str.header))
+				bytes.buffer_write(&pool.buf, str_bytes)
+				pool.count += 1
+
+			}
+			{
+				str_bytes := transmute([]u8)e.name_and_type.type
+				str := ConstUtf8Info {
+					tag    = .Utf8,
+					length = u16be(len(str_bytes)),
+				}
+				bytes.buffer_write(&pool.buf, bytes_from_type(&str.header))
+				bytes.buffer_write(&pool.buf, str_bytes)
+				pool.count += 1
+
+			}
 		case UnconstMethodref:
 			assert(e.class < pool.count, "Classes must be forward-declared here")
 			class := pool.id_to_const_id[e.class]

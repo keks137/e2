@@ -6,14 +6,14 @@ EntityKind :: enum {
 	Type,
 }
 Entity :: struct #all_or_none {
-	pos:        Pos,
-	kind:       EntityKind,
-	type:       ^Type,
-	name:       string,
-	scope:      ^Scope,
-	decl:       ^AstDecl,
-	mod:        ^Module,
-	unconst_id: int,
+	pos:          Pos,
+	kind:         EntityKind,
+	type:         ^Type,
+	name:         string,
+	scope:        ^Scope,
+	decl:         ^AstDecl,
+	mod:          ^Module,
+	unconst_id:   int,
 	methodref_id: int,
 }
 Scope :: struct {
@@ -156,6 +156,7 @@ checker_init :: proc(c: ^Checker) {
 		}
 		func := entity_new(c.builtin_module, .Func, Pos{}, builtin_name[.WriteChar], type, s)
 		scope_insert(s, func)
+		builtin_entity[.WriteChar] = func
 	}
 	{
 		defer scope_pop(c)
@@ -168,8 +169,9 @@ checker_init :: proc(c: ^Checker) {
 			kind = .Func,
 			variant = TypeFunc{params = params, ret = t_int, scope = c.scope},
 		}
-		func := entity_new(c.builtin_module, .Func, Pos{}, "writeInt", type, s)
+		func := entity_new(c.builtin_module, .Func, Pos{}, builtin_name[.WriteInt], type, s)
 		scope_insert(s, func)
+		builtin_entity[.WriteInt] = func
 	}
 
 
