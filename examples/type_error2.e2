@@ -1,0 +1,9 @@
+var mem: int[51];
+func main(): int
+	var a: int;
+	mem[2] := a;
+	mem();
+	a := void();
+	return 0;
+end
+

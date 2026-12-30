@@ -737,6 +737,7 @@ main :: proc() {
 	p.tok.data = string(file)
 	p.tok.filename = filename
 	p.tok.line = 1
+	p.tok.curr_line_offset = -1
 	p.tok.column = 1
 	next_rune(&p.tok)
 	advance_token(&p)
@@ -755,7 +756,9 @@ main :: proc() {
 	}
 
 	class_name := filepath.stem(filename)
-	generate(&c, class_name, fmt.tprintf("%s.class", class_name))
+	if !generate(&c, class_name, fmt.tprintf("%s.class", class_name)) {
+		os.exit(1)
+	}
 	// print_module(&m)
 }
 import "base:intrinsics"

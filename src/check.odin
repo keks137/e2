@@ -6,13 +6,14 @@ EntityKind :: enum {
 	Type,
 }
 Entity :: struct #all_or_none {
-	pos:   Pos,
-	kind:  EntityKind,
-	type:  ^Type,
-	name:  string,
-	scope: ^Scope,
-	decl:  ^AstDecl,
-	mod:   ^Module,
+	pos:        Pos,
+	kind:       EntityKind,
+	type:       ^Type,
+	name:       string,
+	scope:      ^Scope,
+	decl:       ^AstDecl,
+	mod:        ^Module,
+	unconst_id: int,
 }
 Scope :: struct {
 	parent: ^Scope,
@@ -130,6 +131,7 @@ BuiltinId :: enum {
 t_invalid := &Type{kind = .Invalid, variant = nil}
 t_int := &Type{.Primitive, TypePrimitive{"int"}}
 t_real := &Type{.Primitive, TypePrimitive{"real"}}
+t_main := &Type{.Func, TypeFunc{params = {}, ret = t_int, scope = nil}}
 checker_init :: proc(c: ^Checker) {
 	c.builtin_scope, _ = virtual.new(&c.arena, Scope)
 	c.builtin_module, _ = virtual.new(&c.arena, Module)
@@ -536,7 +538,18 @@ types_equal :: proc(x: ^Type, y: ^Type) -> bool {
 		b := y.variant.(TypePrimitive)
 		if a.name == b.name {return true}
 	case .Func:
-
+		a := x.variant.(TypeFunc)
+		b := y.variant.(TypeFunc)
+		if len(a.params) != len(b.params) {return false}
+		if a.ret == nil || b.ret == nil {
+			if !(a.ret == nil && b.ret == nil) {return false}
+		} else {
+			types_equal(a.ret.?, b.ret.?) or_return
+		}
+		for par, i in a.params {
+			types_equal(par.type, b.params[i].type) or_return
+		}
+		return true
 	case .Array:
 		a := x.variant.(TypeArray)
 		b := y.variant.(TypeArray)
