@@ -954,7 +954,7 @@ unconst_write :: proc(pool: ^UnconstPool) {
 
 			}
 		case:
-			ensure(false, fmt.tprint("TODO:", e))
+			panic(fmt.tprint("TODO:", e))
 		}
 		id_end := pool.count
 		assert(id_start < id_end, "You forgot to do the +1 bro")

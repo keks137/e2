@@ -1,0 +1,6 @@
+func main(): int
+	return foo();
+end
+func foo(): int
+	return 42;
+end

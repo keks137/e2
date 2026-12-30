@@ -1,0 +1,6 @@
+func main(): int
+	writeChar(72);
+	writeChar(105);
+	writeChar(33);
+	writeChar(10);
+end
