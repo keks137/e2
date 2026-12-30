@@ -42,7 +42,73 @@ type_to_typestring :: proc(type: ^Type, arena: ^virtual.Arena) -> string {
 	}
 	return strings.to_string(str)
 }
-gen_expr :: proc(p: ^UnconstPool, stmt: ^AstExpr) {
+look_for_const_stmt :: proc(p: ^UnconstPool, stmt: ^AstStmt) {
+	switch s in stmt.variant {
+	case ^AstIfStmt:
+		panic("TODO")
+	case ^AstReturnStmt:
+		if expr, has_expr := s.expr.?; has_expr {
+			look_for_const_expr(p, expr)
+		}
+	case ^AstCallStmt:
+		panic("TODO")
+	case ^AstAssignStmt:
+		panic("TODO")
+	}
+
+}
+look_for_const_expr :: proc(p: ^UnconstPool, expr: ^AstExpr) {
+	if expr.val.data != nil {
+		val_int, int_ok := expr.val.data.(i64)
+		val_real, real_ok := expr.val.data.(f64)
+		if int_ok {
+			expr.val.const_id = unconst_add(p, Unconst{UnconstLong{cast(i64be)val_int}})
+		} else {
+			assert(real_ok, "We have a constant, one has to be ok")
+			panic("TODO")
+		}
+	} else {
+		switch e in expr.variant {
+		case ^AstIdent:
+			panic("TODO")
+		case ^AstBinaryExpr:
+			panic("TODO")
+		case ^AstLiteral:
+			panic("TODO")
+		case ^AstCallExpr:
+			panic("TODO")
+		case ^AstArrayAccess:
+			panic("TODO")
+		}
+	}
+}
+gen_expr :: proc(p: ^UnconstPool, expr: ^AstExpr) {
+	if expr.val.data != nil {
+		val_int, int_ok := expr.val.data.(i64)
+		val_real, real_ok := expr.val.data.(f64)
+		if int_ok {
+			const_id := p.id_le[expr.val.const_id]
+			assert(const_id != 0)
+			jvm.emit(p.b, .LDC2_W, jvm.op_cp(const_id))
+			expr.val.const_id = unconst_add(p, Unconst{UnconstLong{cast(i64be)val_int}})
+		} else {
+			assert(real_ok, "We have a constant, one has to be ok")
+			panic("TODO")
+		}
+	} else {
+		switch e in expr.variant {
+		case ^AstIdent:
+			panic("TODO")
+		case ^AstBinaryExpr:
+			panic("TODO")
+		case ^AstLiteral:
+			panic("TODO")
+		case ^AstCallExpr:
+			panic("TODO")
+		case ^AstArrayAccess:
+			panic("TODO")
+		}
+	}
 }
 gen_stmt :: proc(p: ^UnconstPool, stmt: ^AstStmt) {
 	switch s in stmt.variant {
@@ -50,8 +116,6 @@ gen_stmt :: proc(p: ^UnconstPool, stmt: ^AstStmt) {
 		panic("TODO")
 	case ^AstReturnStmt:
 		if expr, has_expr := s.expr.?; has_expr {
-			jvm.emit_bipush(p.b, 69)
-			jvm.emit(p.b, .I2L)
 			gen_expr(p, expr)
 		}
 		jvm.emit(p.b, .LRETURN)
@@ -118,6 +182,9 @@ generate :: proc(c: ^Checker, class_name: string, out_path: string) -> (ok: bool
 				&pool,
 				Unconst{UnconstNameAndTypeManual{gen.name, gen.type}},
 			)
+			for s in d.body.stmts {
+				look_for_const_stmt(&pool, s)
+			}
 			append(&pool.funcs, gen)
 		}
 	}
@@ -320,6 +387,11 @@ ConstStringInfo :: bit_field [3]u8 {
 	tag:          ConstantTag | 8,
 	string_index: u16be       | 16,
 }
+ConstLongInfo :: bit_field [9]u8 {
+	tag:        ConstantTag | 8,
+	high_bytes: u32be       | 32,
+	low_bytes:  u32be       | 32,
+}
 from_slice :: proc "contextless" (buf: []u8, $T: typeid) -> (T, bool) #optional_ok {
 	return slice.to_type(buf[:size_of(T)], T)
 }
@@ -515,10 +587,14 @@ Unconst :: struct {
 		string,
 		UnconstUtf8,
 		UnconstClass,
+		UnconstLong,
 		UnconstMethodref,
 		UnconstFieldref,
 		UnconstNameAndTypeManual,
 	},
+}
+UnconstLong :: struct {
+	int: i64be,
 }
 UnconstClass :: struct {
 	name: string,
@@ -543,7 +619,12 @@ bytes_from_type :: proc(type: ^$T) -> []u8 {
 	return transmute([]u8)runtime.Raw_Slice{rawptr(type), size_of(type^)}
 }
 unconst_write :: proc(pool: ^UnconstPool) {
-	for element, i in pool.elems {
+	assert(pool.elems[0] == {})
+	append(&pool.id_to_const_id, {})
+	append(&pool.id_le, {})
+	pool.count += 1 // fake null element
+	for element in pool.elems[1:] {
+		id_start := pool.count
 		own_id := u16be(pool.count)
 		append(&pool.id_to_const_id, own_id)
 		append(&pool.id_le, u16(pool.count))
@@ -564,6 +645,15 @@ unconst_write :: proc(pool: ^UnconstPool) {
 			bytes.buffer_write(&pool.buf, bytes_from_type(&name.header))
 			bytes.buffer_write(&pool.buf, name_bytes)
 			pool.count += 1
+		case UnconstLong:
+			data := transmute([8]u8)e.int
+			info := ConstLongInfo {
+				tag        = .Long,
+				high_bytes = from_slice(data[:4], u32be),
+				low_bytes  = from_slice(data[4:], u32be),
+			}
+			bytes.buffer_write(&pool.buf, bytes_from_type(&info))
+			pool.count += 2 // because jvm is weird: `In retrospect, making 8-byte constants take two constant pool entries was a poor choice.`
 		case string:
 			info := ConstStringInfo {
 				tag          = .String,
@@ -582,8 +672,8 @@ unconst_write :: proc(pool: ^UnconstPool) {
 				pool.count += 1
 			}
 		case UnconstNameAndTypeManual:
-			assert(e.name < i, "Must be forward-declared")
-			assert(e.type < i, "Must be forward-declared")
+			assert(e.name < pool.count, "Must be forward-declared")
+			assert(e.type < pool.count, "Must be forward-declared")
 			name := pool.id_to_const_id[e.name]
 			type := pool.id_to_const_id[e.type]
 			nat := ConstNameAndTypeInfo {
@@ -605,7 +695,7 @@ unconst_write :: proc(pool: ^UnconstPool) {
 		case UnconstFieldref:
 			panic("TODO: copy Methodref")
 		case UnconstMethodref:
-			assert(e.class < i, "Classes must be forward-declared here")
+			assert(e.class < pool.count, "Classes must be forward-declared here")
 			class := pool.id_to_const_id[e.class]
 			info := ConstMethodrefInfo {
 				tag                 = .Methodref,
@@ -645,12 +735,10 @@ unconst_write :: proc(pool: ^UnconstPool) {
 
 			}
 		case:
-			if i == 0 { 	// skip first
-				pool.count += 1
-			} else {
-				ensure(false, fmt.tprint("TODO at", i, ":", e))
-			}
+			ensure(false, fmt.tprint("TODO:", e))
 		}
+		id_end := pool.count
+		assert(id_start < id_end, "You forgot to do the +1 bro")
 	}
 }
 unconst_add :: proc(pool: ^UnconstPool, elem: Unconst) -> (id: int) {

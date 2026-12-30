@@ -214,7 +214,7 @@ check_type :: proc(c: ^Checker, ast_type: AstType) -> (type: ^Type) {
 						arr_len_expr.pos,
 						"Length of array must be computable at compile-time",
 					)
-				} else if length, ok_length := o.val.(i64); ok_length {
+				} else if length, ok_length := o.val.data.(i64); ok_length {
 					if length >= 0 {
 						append(&arr.lengths, length)
 					} else {
@@ -310,22 +310,22 @@ assign_entity_to_operand :: proc(c: ^Checker, e: ^Entity, o: ^Operand, expr: ^As
 		error(c.m, e.pos, "invalid entity")
 		o.mode = .Invalid
 		o.type = t_invalid
-		o.val = nil
+		o.val.data = nil
 	case .Type:
 		o.mode = .Type
 		o.type = e.type
 		o.expr = expr
-		o.val = nil
+		o.val.data = nil
 	case .Var:
 		o.mode = .LVal
 		o.type = e.type
 		o.expr = expr
-		o.val = nil
+		o.val.data = nil
 	case .Func:
 		o.mode = .RVal
 		o.type = e.type
 		o.expr = expr
-		o.val = nil
+		o.val.data = nil
 	}
 
 }
@@ -361,29 +361,29 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 		rhs: Operand
 		check_expr(c, &lhs, e.lhs)
 		check_expr(c, &rhs, e.rhs)
-		o.val = nil
+		o.val.data = nil
 		o.mode = .RVal
 		o.type = lhs.type
 		if !types_equal(lhs.type, rhs.type) { 	// TODO: promotion
 			error(c.m, e.op.pos, "mismatching types: %v vs %v", lhs.type, rhs.type)
 		} else {
 			if lhs.mode == .Const {
-				lval_int, lint_ok := lhs.val.(i64)
-				lval_real, lreal_ok := lhs.val.(f64)
+				lval_int, lint_ok := lhs.val.data.(i64)
+				lval_real, lreal_ok := lhs.val.data.(f64)
 				if rhs.mode == .Const {
-					rval_int, rint_ok := rhs.val.(i64)
-					rval_real, rreal_ok := rhs.val.(f64)
+					rval_int, rint_ok := rhs.val.data.(i64)
+					rval_real, rreal_ok := rhs.val.data.(f64)
 					o.mode = .Const
 					#partial switch e.op.kind {
 					case .Add:
 						if lint_ok && rint_ok {
-							o.val = lval_int + rval_int
+							o.val.data = lval_int + rval_int
 						} else if lreal_ok && rreal_ok {
-							o.val = lval_real + rval_real
+							o.val.data = lval_real + rval_real
 						} else if lint_ok && rreal_ok {
-							o.val = cast(f64)lval_int + rval_real
+							o.val.data = cast(f64)lval_int + rval_real
 						} else if lreal_ok && rint_ok {
-							o.val = lval_real + cast(f64)rval_int
+							o.val.data = lval_real + cast(f64)rval_int
 						} else {
 							panic("unreachable")
 						}
@@ -396,8 +396,8 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 					panic("TODO")
 				}
 			} else if rhs.mode == .Const {
-				rval_int, rint_ok := rhs.val.(i64)
-				rval_real, rreal_ok := rhs.val.(f64)
+				rval_int, rint_ok := rhs.val.data.(i64)
+				rval_real, rreal_ok := rhs.val.data.(f64)
 				if rint_ok {
 					switch rval_int {
 					case 0:
@@ -440,10 +440,10 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 			int_val, ok_int := strconv.parse_i64(e.tok.text)
 			if ok_int {
 				o.type = t_int
-				o.val = int_val
+				o.val.data = int_val
 			} else if real_val, ok_real := strconv.parse_f64(e.tok.text); ok_real {
 				o.type = t_real
-				o.val = real_val
+				o.val.data = real_val
 			} else {
 				error(c.m, e.tok.pos, "Invalid number: %s", e.tok.text)
 			}
@@ -458,7 +458,7 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 		} else {
 			func := name.type.variant.(TypeFunc)
 			ret_type, has_ret := func.ret.?
-			o.val = nil
+			o.val.data = nil
 			if has_ret {
 				o.type = ret_type
 				o.mode = .RVal
@@ -498,7 +498,7 @@ check_expr :: proc(c: ^Checker, o: ^Operand, expr: ^AstExpr) {
 		} else {
 			arr := name.type.variant.(TypeArray)
 			o.type = arr.base
-			o.val = nil
+			o.val.data = nil
 			o.mode = .LVal
 			if len(e.args) != len(arr.lengths) {
 				error(

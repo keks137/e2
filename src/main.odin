@@ -362,9 +362,12 @@ AstBinaryExpr :: struct {
 	rhs:        ^AstExpr,
 	op:         Token,
 }
-ConstVal :: union {
-	i64,
-	f64,
+ConstVal :: struct {
+	data:     union {
+		i64,
+		f64,
+	},
+	const_id: int,
 }
 AstExpr :: struct {
 	pos:     Pos,
@@ -756,6 +759,7 @@ main :: proc() {
 	}
 
 	class_name := filepath.stem(filename)
+	fmt.println(filename,class_name)
 	if !generate(&c, class_name, fmt.tprintf("%s.class", class_name)) {
 		os.exit(1)
 	}
